@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import pg from "pg";
 import { Redis } from "ioredis";
 import type { Config } from "./config.js";
+import { migrate } from "./db/migrate.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -36,5 +37,6 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
     }
   });
 
+  await migrate(db);
   return app;
 }
