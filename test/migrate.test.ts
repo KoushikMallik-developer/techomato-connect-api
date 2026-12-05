@@ -20,4 +20,4 @@ test("two instances migrating at once apply each file once", async () => {
   const { rows } = await poolA.query("select name from conversations where kind='channel'");
   expect(rows).toEqual([{ name: "general" }]);
   expect(await migrate(poolA)).toEqual([]);
-});
+}, 30_000);

@@ -17,7 +17,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     imap: { host: "localhost", port: 3993, tls: { rejectUnauthorized: false } },
     allowedDomain: "techomato.com",
     adminEmails: new Set(["ana@techomato.com"]),
-    trustProxy: false,
+    trustProxy: 0,
     ...overrides,
   };
 }

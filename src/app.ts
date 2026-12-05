@@ -21,7 +21,10 @@ export async function buildApp(
   config: Config,
   logger: AppLogger = process.env.NODE_ENV !== "test" && !process.env.VITEST,
 ): Promise<FastifyInstance> {
-  const app = Fastify({ logger, trustProxy: config.trustProxy });
+  // Trust the nearest `trustProxy` hops (Fastify fails closed on a bare number, so pass a function):
+  // with 1, req.ip is the rightmost X-Forwarded-For entry, the one our proxy added.
+  const hops = config.trustProxy;
+  const app = Fastify({ logger, trustProxy: hops > 0 ? (_addr: string, i: number) => i < hops : false });
   const db = new pg.Pool({ connectionString: config.databaseUrl });
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 1 });
   db.on("error", (err) => app.log.error(err));

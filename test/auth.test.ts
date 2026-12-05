@@ -113,7 +113,38 @@ test("success clears the address counter", async () => {
   const app = await makeApp();
   for (let i = 0; i < 9; i++) await login(app, "ana@techomato.com", "wrong");
   expect((await login(app, "ana@techomato.com", "right-pass")).statusCode).toBe(200);
+  expect(await app.redis.get("signin-fail:ip:127.0.0.1")).toBe("9"); // the success itself is not a failure
   for (let i = 0; i < 9; i++) expect((await login(app, "ana@techomato.com", "wrong")).statusCode).toBe(401);
+});
+
+test("parallel guesses cannot get past the address limit", async () => {
+  const app = await makeApp();
+  const codes = (await Promise.all(Array.from({ length: 20 }, () => login(app, "ana@techomato.com", "wrong")))).map((r) => r.statusCode);
+  // every 401 is one password check against the mail server
+  expect(codes.filter((c) => c === 401).length).toBeLessThanOrEqual(10);
+  expect(codes.filter((c) => c === 401 || c === 429).length).toBe(20);
+}, 60_000);
+
+test("behind one proxy, the IP limit uses the proxy's view of the client", async () => {
+  const app = await makeApp({ trustProxy: 1 });
+  const from = (first: string) => app.inject({
+    method: "POST", url: "/auth/login",
+    headers: { origin, "x-forwarded-for": `${first}, 9.9.9.9` },
+    payload: { email: `u${first}@gmail.com`, password: "x" },
+  });
+  for (let i = 0; i < 50; i++) expect((await from(`1.2.3.${i}`)).statusCode).toBe(401);
+  expect((await from("5.5.5.5")).statusCode).toBe(429); // rotating the spoofable first entry does not help
+  expect(await app.redis.get("signin-fail:ip:9.9.9.9")).toBe("51");
+});
+
+test("mail server down is logged without the password", async () => {
+  let log = "";
+  const stream = new Writable({ write(chunk, _enc, cb) { log += chunk; cb(); } });
+  const app = await makeApp({ imap: { host: "localhost", port: 1 } }, { level: "info", stream });
+  expect((await login(app, "ana@techomato.com", "right-pass")).statusCode).toBe(503);
+  const warn = log.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.level === 40);
+  expect(warn).toMatchObject({ host: "localhost", code: expect.any(String) });
+  expect(log).not.toContain("right-pass");
 });
 
 test("51st failure from one IP is refused", async () => {
