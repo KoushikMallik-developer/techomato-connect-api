@@ -72,26 +72,43 @@ export async function messageRoutes(app: FastifyInstance) {
       schema: { params: idParams, body: bodySchema({ clientId: { type: "string", format: "uuid" } }, ["body", "clientId"]) },
     },
     async (req, reply) => {
-      const body = req.body.body.trim();
-      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
+      const body = req.body.body; // stored as typed; only the length rule looks at the trimmed text
+      if (!validBody(body.trim())) return reply.code(400).send(BAD_BODY);
       const conversationId = req.params.id;
       if (await archived(conversationId)) return reply.code(403).send(ARCHIVED);
-      const { rows } = await db.query<{ id: number }>(
-        `INSERT INTO messages (conversation_id, user_id, body, client_id) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (conversation_id, user_id, client_id) DO NOTHING RETURNING id::int AS id`,
-        [conversationId, req.user.id, body, req.body.clientId],
-      );
-      if (!rows.length) {
-        const { rows: old } = await db.query<Message>(
-          `SELECT ${cols} FROM messages WHERE conversation_id = $1 AND user_id = $2 AND client_id = $3`,
-          [conversationId, req.user.id, req.body.clientId],
+      // Insert and read marker commit together; the event goes out after commit.
+      const client = await db.connect();
+      let messageId: number, created: boolean;
+      try {
+        await client.query("BEGIN");
+        const ins = await client.query<{ id: number }>(
+          `INSERT INTO messages (conversation_id, user_id, body, client_id) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (conversation_id, user_id, client_id) DO NOTHING RETURNING id::int AS id`,
+          [conversationId, req.user.id, body, req.body.clientId],
         );
-        return reply.code(200).send(old[0]);
+        created = ins.rowCount === 1;
+        messageId = created
+          ? ins.rows[0].id
+          : (await client.query(
+              "SELECT id::int AS id FROM messages WHERE conversation_id = $1 AND user_id = $2 AND client_id = $3",
+              [conversationId, req.user.id, req.body.clientId],
+            )).rows[0].id;
+        // A replay repairs a half-finished first attempt too (GREATEST makes it idempotent).
+        await client.query(
+          "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2",
+          [conversationId, req.user.id, messageId],
+        );
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
       }
-      await advanceRead(conversationId, req.user.id, rows[0].id);
-      const message = await find(rows[0].id);
+      const message = await find(messageId);
+      // Replays publish again so a retry after a crash still delivers; clients dedupe by id.
       await publish(app, conversationId, { type: "message.created", message });
-      return reply.code(201).send(message);
+      return reply.code(created ? 201 : 200).send(message);
     },
   );
 
@@ -112,8 +129,8 @@ export async function messageRoutes(app: FastifyInstance) {
       const m = await load(req.params.id, req.user.id, reply);
       if (!m) return;
       if (m.userId !== req.user.id) return reply.code(403).send({ error: "Only the author can edit a message" });
-      const body = req.body.body.trim();
-      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
+      const body = req.body.body;
+      if (!validBody(body.trim())) return reply.code(400).send(BAD_BODY);
       if (await archived(m.conversationId)) return reply.code(403).send(ARCHIVED);
       await db.query("UPDATE messages SET body = $2, edited_at = now() WHERE id = $1", [m.id, body]);
       const message = await find(m.id);

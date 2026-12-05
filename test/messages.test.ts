@@ -110,3 +110,24 @@ test("non-members get 404 on read, send, edit, delete", async () => {
   expect((await call(ben, "DELETE", `/messages/${m.id}`)).statusCode).toBe(404);
   expect(app.publishedEvents.filter((e: any) => e.event.type === "message.created")).toHaveLength(1);
 });
+
+test("bodies are stored as typed", async () => {
+  const { ana, gen, send, call } = await setup();
+  const a = (await send(ana, gen, "    code\n")).json();
+  expect(a.body).toBe("    code\n");
+  const e = await call(ana, "PATCH", `/messages/${a.id}`, { body: "  edited\n\n" });
+  expect(e.json().body).toBe("  edited\n\n");
+  expect((await call(ana, "GET", `/conversations/${gen}/messages`)).json()[0].body).toBe("  edited\n\n");
+});
+
+test("a replay repairs the read marker and publishes again", async () => {
+  const { app, ana, gen, send } = await setup();
+  const cid = randomUUID();
+  const a = (await send(ana, gen, "hi", cid)).json();
+  await app.db.query("UPDATE members SET last_read_id = 0 WHERE conversation_id = $1 AND user_id = $2", [gen, ana.user.id]);
+  app.publishedEvents.length = 0;
+  expect((await send(ana, gen, "hi", cid)).statusCode).toBe(200);
+  const { rows } = await app.db.query("SELECT last_read_id::int AS r FROM members WHERE conversation_id = $1 AND user_id = $2", [gen, ana.user.id]);
+  expect(rows[0].r).toBe(a.id);
+  expect(app.publishedEvents).toMatchObject([{ conversationId: gen, event: { type: "message.created", message: { id: a.id } } }]);
+});
