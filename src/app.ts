@@ -1,8 +1,11 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import cookie from "@fastify/cookie";
+import cors from "@fastify/cors";
 import pg from "pg";
 import { Redis } from "ioredis";
 import type { Config } from "./config.js";
 import { migrate } from "./db/migrate.js";
+import { authRoutes } from "./auth/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -12,8 +15,13 @@ declare module "fastify" {
   }
 }
 
-export async function buildApp(config: Config): Promise<FastifyInstance> {
-  const app = Fastify({ logger: process.env.NODE_ENV !== "test" && !process.env.VITEST, trustProxy: config.trustProxy });
+export type AppLogger = FastifyServerOptions["logger"];
+
+export async function buildApp(
+  config: Config,
+  logger: AppLogger = process.env.NODE_ENV !== "test" && !process.env.VITEST,
+): Promise<FastifyInstance> {
+  const app = Fastify({ logger, trustProxy: config.trustProxy });
   const db = new pg.Pool({ connectionString: config.databaseUrl });
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 1 });
   db.on("error", (err) => app.log.error(err));
@@ -25,6 +33,24 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
     await db.end();
     redis.disconnect();
   });
+
+  // Thrown errors (bad JSON, schema validation) never echo or log their message: it can quote the
+  // request body, which for /auth/login holds the password.
+  app.setErrorHandler((err: { statusCode?: number }, req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
+    if (status === 500) req.log.error({ err }, "request failed");
+    return reply.code(status).send({ error: status === 500 ? "Something went wrong" : "Invalid request" });
+  });
+
+  await app.register(cookie);
+  await app.register(cors, { origin: config.webOrigin, credentials: true });
+  // CSRF guard: every write must come from the web app.
+  app.addHook("onRequest", async (req, reply) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin !== config.webOrigin) {
+      return reply.code(403).send({ error: "Forbidden" });
+    }
+  });
+  await app.register(authRoutes);
 
   app.get("/health", async (_req, reply) => {
     try {

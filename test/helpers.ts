@@ -1,5 +1,5 @@
 import { afterAll } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildApp, type AppLogger } from "../src/app.js";
 import { readFileSync } from "node:fs";
 import type { Config } from "../src/config.js";
 import { migrationsDir } from "../src/db/migrate.js";
@@ -22,8 +22,8 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
   };
 }
 
-export async function makeApp(overrides: Partial<Config> = {}) {
-  const app = await buildApp(testConfig(overrides));
+export async function makeApp(overrides: Partial<Config> = {}, logger?: AppLogger) {
+  const app = await buildApp(testConfig(overrides), logger);
   const { rows } = await app.db.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'");
   await app.db.query(`TRUNCATE ${rows.map((r) => r.tablename).join(", ")} RESTART IDENTITY CASCADE`);
   await app.db.query(seedGeneral);
