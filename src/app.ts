@@ -8,6 +8,7 @@ import { migrate } from "./db/migrate.js";
 import { authRoutes } from "./auth/routes.js";
 import { userRoutes } from "./users/routes.js";
 import { conversationRoutes } from "./conversations/routes.js";
+import { messageRoutes } from "./messages/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -57,6 +58,7 @@ export async function buildApp(
     }
   });
   await app.register(conversationRoutes);
+  await app.register(messageRoutes);
   await app.register(authRoutes);
   await app.register(userRoutes);
 
