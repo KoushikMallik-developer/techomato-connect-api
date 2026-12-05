@@ -6,6 +6,7 @@ import { Redis } from "ioredis";
 import type { Config } from "./config.js";
 import { migrate } from "./db/migrate.js";
 import { authRoutes } from "./auth/routes.js";
+import { conversationRoutes } from "./conversations/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -32,6 +33,7 @@ export async function buildApp(
   app.decorate("db", db);
   app.decorate("redis", redis);
   app.decorate("config", config);
+  app.decorate("publishedEvents", []);
   app.addHook("onClose", async () => {
     await db.end();
     redis.disconnect();
@@ -53,6 +55,7 @@ export async function buildApp(
       return reply.code(403).send({ error: "Forbidden" });
     }
   });
+  await app.register(conversationRoutes);
   await app.register(authRoutes);
 
   app.get("/health", async (_req, reply) => {

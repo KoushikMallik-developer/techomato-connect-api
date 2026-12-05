@@ -16,7 +16,7 @@ test("two instances migrating at once apply each file once", async () => {
   await admin.query("DROP DATABASE IF EXISTS connect_migrate_test WITH (FORCE)");
   await admin.query("CREATE DATABASE connect_migrate_test");
   const [a, b] = await Promise.all([migrate(poolA), migrate(poolB)]);
-  expect([...a, ...b]).toEqual(["001_init.sql"]);
+  expect([...a, ...b]).toEqual(["001_init.sql", "002_dm_key.sql"]);
   const { rows } = await poolA.query("select name from conversations where kind='channel'");
   expect(rows).toEqual([{ name: "general" }]);
   expect(await migrate(poolA)).toEqual([]);
