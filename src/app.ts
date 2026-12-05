@@ -6,6 +6,7 @@ import { Redis } from "ioredis";
 import type { Config } from "./config.js";
 import { migrate } from "./db/migrate.js";
 import { authRoutes } from "./auth/routes.js";
+import { userRoutes } from "./users/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -32,6 +33,7 @@ export async function buildApp(
   app.decorate("db", db);
   app.decorate("redis", redis);
   app.decorate("config", config);
+  app.decorate("publishedEvents", []); // publish() cannot decorate once the app is ready
   app.addHook("onClose", async () => {
     await db.end();
     redis.disconnect();
@@ -54,6 +56,7 @@ export async function buildApp(
     }
   });
   await app.register(authRoutes);
+  await app.register(userRoutes);
 
   app.get("/health", async (_req, reply) => {
     try {

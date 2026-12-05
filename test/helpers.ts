@@ -31,3 +31,15 @@ export async function makeApp(overrides: Partial<Config> = {}, logger?: AppLogge
   afterAll(() => app.close());
   return app;
 }
+
+export async function signIn(app: Awaited<ReturnType<typeof makeApp>>, email: string) {
+  const res = await app.inject({
+    method: "POST",
+    url: "/auth/login",
+    headers: { origin: app.config.webOrigin },
+    payload: { email, password: "right-pass" },
+  });
+  if (res.statusCode !== 200) throw new Error(`signIn ${email}: ${res.statusCode} ${res.body}`);
+  const cookie = res.cookies.find((c) => c.name === "connect_session")!;
+  return { cookie: `connect_session=${cookie.value}`, user: res.json().user };
+}
