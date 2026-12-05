@@ -119,3 +119,17 @@ test("unread counts other people's undeleted messages after last_read_id", async
   await app.db.query("UPDATE members SET last_read_id = $1 WHERE conversation_id = $2 AND user_id = $3", [last, c.id, ben.user.id]);
   expect((await mine(ben)).unread).toBe(0);
 });
+
+test("published conversation events carry no per-person fields", async () => {
+  const { call, ana, ben, channel, app } = await setup();
+  const c = await channel(ana, "shared");
+  await call(ben, "POST", `/channels/${c.id}/join`);
+  await call(ana, "PATCH", `/channels/${c.id}`, { topic: "x" });
+  await call(ana, "POST", "/dms", { userIds: [ben.user.id] });
+  const evs = app.publishedEvents.map((e) => e.event).filter((e) => e.type.startsWith("conversation."));
+  expect(evs.length).toBeGreaterThanOrEqual(4);
+  for (const e of evs) {
+    expect(e.conversation).not.toHaveProperty("unread");
+    expect(e.conversation).not.toHaveProperty("lastReadId");
+  }
+});

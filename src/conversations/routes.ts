@@ -35,6 +35,9 @@ export async function getConversation(db: pg.Pool | pg.PoolClient, viewer: numbe
   return (await list(db, viewer, `c.id = ${Number(id)}`))[0];
 }
 
+/** Events go to every member, so they omit the actor's own read state. */
+const shared = ({ unread, lastReadId, ...rest }: Conversation) => rest;
+
 const NAME_RE = "^[a-z0-9_-]{1,80}$";
 const idParams = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };
 const userIds = (max: number) => ({ type: "array", items: { type: "integer", minimum: 1 }, minItems: 1, maxItems: max });
@@ -57,7 +60,7 @@ export async function conversationRoutes(app: FastifyInstance) {
     (await db.query("SELECT 1 FROM users WHERE id = ANY($1) AND deactivated_at IS NULL", [ids])).rowCount === ids.length;
   const updated = async (viewer: number, id: number) => {
     const conversation = await getConversation(db, viewer, id);
-    await publish(app, id, { type: "conversation.updated", conversation });
+    await publish(app, id, { type: "conversation.updated", conversation: shared(conversation) });
     return conversation;
   };
 
@@ -106,7 +109,7 @@ export async function conversationRoutes(app: FastifyInstance) {
         client.release();
       }
       const conversation = await getConversation(db, req.user.id, id);
-      await publish(app, id, { type: "conversation.created", conversation });
+      await publish(app, id, { type: "conversation.created", conversation: shared(conversation) });
       return reply.code(201).send(conversation);
     },
   );
@@ -228,7 +231,7 @@ export async function conversationRoutes(app: FastifyInstance) {
         client.release();
       }
       const conversation = await getConversation(db, req.user.id, id);
-      if (created) await publish(app, id, { type: "conversation.created", conversation });
+      if (created) await publish(app, id, { type: "conversation.created", conversation: shared(conversation) });
       return reply.code(created ? 201 : 200).send(conversation);
     },
   );
