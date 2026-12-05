@@ -15,6 +15,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" && !process.env.VITEST, trustProxy: config.trustProxy });
   const db = new pg.Pool({ connectionString: config.databaseUrl });
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 1 });
+  db.on("error", (err) => app.log.error(err));
   redis.on("error", (err) => app.log.error(err));
   app.decorate("db", db);
   app.decorate("redis", redis);
