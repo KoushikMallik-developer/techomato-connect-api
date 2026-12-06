@@ -74,5 +74,5 @@ export async function authRoutes(app: FastifyInstance) {
     return reply.clearCookie(COOKIE, opts).code(204).send();
   });
 
-  app.get("/me", { preHandler: requireUser }, async (req) => req.user);
+  app.get("/me", { preHandler: requireUser }, async (req) => ({ ...req.user, features: { files: !!config.s3, huddles: false } }));
 }

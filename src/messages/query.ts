@@ -16,6 +16,7 @@ export type Message = {
   replyUserIds: number[];
   alsoInChannel: boolean;
   reactions: Reaction[];
+  files: { id: number; name: string; size: number; mime: string }[];
 };
 
 /** Columns of a message as the API returns it; the table must be aliased `m`. */
@@ -29,7 +30,9 @@ export const messageCols = `m.id::int AS id, m.conversation_id::int AS "conversa
      WHERE r.parent_id = m.id AND r.deleted_at IS NULL GROUP BY r.user_id ORDER BY min(r.id) LIMIT 5) u) AS "replyUserIds",
   (SELECT coalesce(json_agg(json_build_object('emoji', x.emoji, 'count', x.n, 'userIds', x.ids) ORDER BY x.first), '[]') FROM (
      SELECT emoji, count(*)::int AS n, array_agg(user_id::int ORDER BY created_at, user_id) AS ids, min(created_at) AS first
-     FROM reactions WHERE message_id = m.id GROUP BY emoji) x) AS reactions`;
+     FROM reactions WHERE message_id = m.id GROUP BY emoji) x) AS reactions,
+  (SELECT coalesce(json_agg(json_build_object('id', f.id, 'name', f.name, 'size', f.size, 'mime', f.mime) ORDER BY f.id), '[]')
+     FROM files f WHERE f.message_id = m.id) AS files`;
 
 /** A message shows in the conversation's main list: top level, or a reply also sent to the channel. */
 export const inChannel = "(m.parent_id IS NULL OR m.also_in_channel)";

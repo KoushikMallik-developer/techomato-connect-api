@@ -17,3 +17,7 @@ services:
         -Dgreenmail.users.login=email
     volumes: ["./test/certs/greenmail.p12:/certs/greenmail.p12:ro"]
     ports: ["3993:3993"]
+  garage:
+    image: dxflrs/garage:v1.1.0
+    volumes: ["./test/garage.toml:/etc/garage.toml:ro"]
+    ports: ["53900:3900"]

@@ -5,6 +5,7 @@ import { publish } from "../live/publish.js";
 import { canRead, requireMember } from "../conversations/access.js";
 import { resolveMentions } from "../mentions.js";
 import { findMessage, inChannel, messageCols, type Message } from "./query.js";
+import { storage } from "../files/storage.js";
 
 export type { Message } from "./query.js";
 
@@ -15,7 +16,8 @@ const bodySchema = (extra: object = {}, required = ["body"]) => ({
 });
 const BAD_BODY = { error: "Message must be 1 to 10,000 characters" };
 const ARCHIVED = { error: "This channel is archived" };
-const validBody = (s: string) => s.trim().length >= 1; // the schema caps the raw length at 10,000
+const validBody = (s: string, files = 0) => s.trim().length >= 1 || files > 0; // the schema caps the raw length at 10,000
+class BadFiles extends Error {}
 
 export async function messageRoutes(app: FastifyInstance) {
   const { db } = app;
@@ -65,18 +67,22 @@ export async function messageRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Params: { id: number }; Body: { body: string; clientId: string; parentId?: number; alsoInChannel?: boolean } }>(
+  app.post<{ Params: { id: number }; Body: { body: string; clientId: string; parentId?: number; alsoInChannel?: boolean; fileIds?: number[] } }>(
     "/conversations/:id/messages",
     {
       preHandler: [requireUser, requireMember],
       schema: {
         params: idParams,
-        body: bodySchema({ clientId: { type: "string", format: "uuid" }, parentId: id, alsoInChannel: { type: "boolean" } }, ["body", "clientId"]),
+        body: bodySchema({
+          clientId: { type: "string", format: "uuid" }, parentId: id, alsoInChannel: { type: "boolean" },
+          fileIds: { type: "array", items: id, maxItems: 10 },
+        }, ["body", "clientId"]),
       },
     },
     async (req, reply) => {
       const body = req.body.body; // stored as typed; only the not-empty rule looks at the trimmed text
-      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
+      const fileIds = [...new Set(req.body.fileIds ?? [])];
+      if (!validBody(body, fileIds.length)) return reply.code(400).send(BAD_BODY);
       const conversationId = req.params.id;
       const parentId = req.body.parentId ?? null;
       const alsoInChannel = parentId !== null && req.body.alsoInChannel === true;
@@ -120,6 +126,13 @@ export async function messageRoutes(app: FastifyInstance) {
           );
         }
         if (created) newlyMentioned = await recordMentions(client, { id: messageId, conversationId }, mentioned);
+        if (created && fileIds.length) {
+          const { rowCount } = await client.query(
+            "UPDATE files SET message_id = $1 WHERE id = ANY($2::bigint[]) AND uploader_id = $3 AND conversation_id = $4 AND message_id IS NULL",
+            [messageId, fileIds, req.user.id, conversationId],
+          );
+          if (rowCount !== fileIds.length) throw new BadFiles();
+        }
         // A replay repairs a half-finished first attempt too (GREATEST makes it idempotent).
         if (parentId === null || alsoInChannel) {
           await client.query(
@@ -130,6 +143,7 @@ export async function messageRoutes(app: FastifyInstance) {
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
+        if (err instanceof BadFiles) return reply.code(400).send({ error: "Attach only your own new uploads in this conversation" });
         throw err;
       } finally {
         client.release();
@@ -180,6 +194,12 @@ export async function messageRoutes(app: FastifyInstance) {
       if (!m) return;
       if (m.userId !== req.user.id && !req.user.isAdmin) return reply.code(403).send({ error: "Only the author or an admin can delete a message" });
       const { rowCount } = await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1 AND deleted_at IS NULL", [m.id]);
+      // The files go with the message: stored objects first, then their rows.
+      const gone = (await db.query<{ id: number; key: string }>("SELECT id::int AS id, storage_key AS key FROM files WHERE message_id = $1", [m.id])).rows;
+      if (gone.length && app.config.s3) {
+        await storage(app).del(gone.map((f) => f.key));
+        await db.query("DELETE FROM files WHERE id = ANY($1::bigint[])", [gone.map((f) => f.id)]);
+      }
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.deleted", message });
       if (rowCount && m.parentId !== null) {

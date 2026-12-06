@@ -13,6 +13,10 @@ export type Config = {
   trustProxy: number;
   /** WebSocket ping (and session re-check) interval; tests shorten it. Default 25 s. */
   pingMs?: number;
+  /** S3-compatible file storage; without it, file sharing is off. */
+  s3?: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
+  /** Largest upload; tests lower it. Default 100 MB. */
+  maxFileBytes?: number;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -34,5 +38,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (env.ADMIN_EMAILS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
     ),
     trustProxy,
+    s3: env.S3_ENDPOINT && env.S3_BUCKET && env.S3_ACCESS_KEY && env.S3_SECRET_KEY
+      ? { endpoint: env.S3_ENDPOINT, region: env.S3_REGION || "garage", bucket: env.S3_BUCKET, accessKeyId: env.S3_ACCESS_KEY, secretAccessKey: env.S3_SECRET_KEY }
+      : undefined,
   };
 }

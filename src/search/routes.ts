@@ -46,13 +46,14 @@ export async function searchRoutes(app: FastifyInstance) {
          LEFT JOIN members me ON me.conversation_id = c.id AND me.user_id = $1
          WHERE m.deleted_at IS NULL
            AND (me.user_id IS NOT NULL OR (c.kind = 'channel' AND NOT c.is_private))
-           AND ($2::text IS NULL OR m.search @@ websearch_to_tsquery('simple', $2))
+           AND ($2::text IS NULL OR m.search @@ websearch_to_tsquery('simple', $2)
+                OR EXISTS (SELECT 1 FROM files f WHERE f.message_id = m.id AND f.name ILIKE '%' || $2 || '%'))
            AND ($3::text IS NULL OR (c.kind = 'channel' AND c.name = $3))
            AND ($4::text IS NULL OR m.user_id IN (SELECT id FROM users WHERE email = $4 OR split_part(email, '@', 1) = $4))
            AND ($5::date IS NULL OR m.created_at < $5::date)
            AND ($6::date IS NULL OR m.created_at >= $6::date + 1)
            AND ($7::bigint IS NULL OR m.id < $7)
-           AND NOT $8::boolean -- has:file matches nothing until messages carry files
+           AND (NOT $8::boolean OR EXISTS (SELECT 1 FROM files f WHERE f.message_id = m.id))
          ORDER BY m.id DESC LIMIT 20`,
         [req.user.id, p.text, p.in, p.from, p.before, p.after, req.query.before ?? null, p.hasFile],
       );
