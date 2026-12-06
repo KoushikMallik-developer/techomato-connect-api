@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { AccessToken } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 import { requireUser } from "../auth/guard.js";
 import { requireMember } from "../conversations/access.js";
 import { publish } from "../live/publish.js";
@@ -23,6 +23,15 @@ async function people(app: FastifyInstance, conversationId: number): Promise<{ i
 
 const announce = (app: FastifyInstance, conversationId: number, userIds: number[]) =>
   publish(app, conversationId, { type: "huddle.updated", conversationId, userIds });
+
+/** Takes someone out of a conversation's huddle: they left the conversation, so they lose the call too. */
+export async function removeFromHuddle(app: FastifyInstance, conversationId: number, userId: number) {
+  if (await app.redis.hdel(key(conversationId), String(userId))) await announce(app, conversationId, (await people(app, conversationId)).ids);
+  const lk = app.config.livekit;
+  if (!lk) return;
+  const rooms = new RoomServiceClient(lk.url.replace(/^ws/, "http"), lk.apiKey, lk.apiSecret);
+  await rooms.removeParticipant(`conv-${conversationId}`, String(userId)).catch(() => {}); // not connected: nothing to cut
+}
 
 /** Drops people whose heartbeats stopped and tells the conversation. */
 export async function sweepHuddles(app: FastifyInstance) {
@@ -70,11 +79,11 @@ export async function huddleRoutes(app: FastifyInstance) {
     if (!already && before.length >= max) return reply.code(409).send({ error: "This huddle is full" });
     await redis.hset(key(id), String(me), Date.now() + ttl);
     await redis.sadd(ACTIVE, String(id));
-    if (!already) await announce(app, id, [...before, me].sort((a, b) => a - b));
+    if (!already) await announce(app, id, (await people(app, id)).ids); // read again: someone may have joined meanwhile
     if (!before.length && c.kind === "dm") {
       await publish(app, null, { type: "huddle.ring", to: c.memberIds.filter((u) => u !== me), conversationId: id, fromUserId: me });
     }
-    const token = new AccessToken(config.livekit.apiKey, config.livekit.apiSecret, { identity: String(me), name: req.user.displayName, ttl: "6h" });
+    const token = new AccessToken(config.livekit.apiKey, config.livekit.apiSecret, { identity: String(me), name: req.user.displayName, ttl: "10m" });
     token.addGrant({ room: `conv-${id}`, roomJoin: true, canPublish: true, canSubscribe: true });
     return { url: config.livekit.url, token: await token.toJwt() };
   });

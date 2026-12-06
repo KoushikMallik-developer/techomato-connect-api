@@ -206,3 +206,15 @@ test("search: scope, filters, deleted never match", async () => {
   const msgs = (await call(ana, "GET", "/search?q=budget")).json().messages;
   expect(msgs[0].conversationId).toBeTypeOf("number");
 });
+
+test("a reply tells every follower except its author, including Follow-button and mentioned followers", async () => {
+  const { ana, ben, cara, call, gen, send, events } = await setup();
+  const parent = await send(ana, gen, "topic");
+  await call(cara, "PUT", `/messages/${parent.id}/follow`);
+  const r = await send(ben, gen, "first reply", { parentId: parent.id });
+  expect(events("thread.reply").at(-1)).toMatchObject({ to: [ana.user.id, cara.user.id].sort(), message: { id: r.id } });
+  await call(cara, "DELETE", `/messages/${parent.id}/follow`);
+  await send(ana, gen, `<@${cara.user.id}> look`, { parentId: parent.id });
+  await send(ben, gen, "third", { parentId: parent.id });
+  expect(events("thread.reply").at(-1).to.sort()).toEqual([ana.user.id, cara.user.id].sort()); // cara follows again, by mention
+});

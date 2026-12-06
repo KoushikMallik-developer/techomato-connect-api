@@ -123,3 +123,27 @@ test("without storage settings, file routes answer 503 and /me says files are of
   expect((await upload(ana, gen, "a.txt", "text/plain", Buffer.from("a"))).statusCode).toBe(503);
   expect((await call(ana, "GET", "/me")).json().features).toMatchObject({ files: false });
 });
+
+test("files of a deleted message are never served, even if storage cleanup failed", async () => {
+  const { app, ana, ben, call, gen, upload, send } = await setup();
+  const f = (await upload(ana, gen, "a.txt", "text/plain", Buffer.from("a"))).json().file;
+  const m = (await send(ana, gen, "x", [f.id])).json();
+  await app.db.query("UPDATE messages SET deleted_at = now() WHERE id = $1", [m.id]); // as if S3 failed right after
+  expect((await call(ben, "GET", `/files/${f.id}`)).statusCode).toBe(404);
+  expect((await call(ben, "GET", `/conversations/${gen}/files`)).json()).toEqual([]);
+});
+
+test("an unsent upload can be fetched only by its uploader", async () => {
+  const { ana, ben, call, gen, upload } = await setup();
+  const f = (await upload(ana, gen, "draft.txt", "text/plain", Buffer.from("d"))).json().file;
+  expect((await call(ben, "GET", `/files/${f.id}`)).statusCode).toBe(404);
+  expect((await call(ana, "GET", `/files/${f.id}`)).statusCode).toBe(200);
+});
+
+test("search treats % and _ in file names literally", async () => {
+  const { ana, call, gen, upload, send } = await setup();
+  const f = (await upload(ana, gen, "report.pdf", "application/pdf", Buffer.from("%PDF"))).json().file;
+  await send(ana, gen, "see attached", [f.id]);
+  expect((await call(ana, "GET", `/search?q=${encodeURIComponent("%")}`)).json().messages).toEqual([]);
+  expect((await call(ana, "GET", `/search?q=${encodeURIComponent("rep_rt")}`)).json().messages).toEqual([]);
+});

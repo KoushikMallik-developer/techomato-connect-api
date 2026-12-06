@@ -65,11 +65,14 @@ export async function fileRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: number } }>("/files/:id", { preHandler: requireUser, schema: { params: idParams } }, async (req, reply) => {
     if (!config.s3) return off(reply);
-    const f = (await db.query<{ conversationId: number; name: string; mime: string; key: string }>(
-      `SELECT conversation_id::int AS "conversationId", name, mime, storage_key AS key FROM files WHERE id = $1`,
+    // Never a file of a deleted message (its storage cleanup may have failed); an unsent upload only for its uploader.
+    const f = (await db.query<{ conversationId: number; name: string; mime: string; key: string; uploaderId: number; sent: boolean }>(
+      `SELECT f.conversation_id::int AS "conversationId", f.name, f.mime, f.storage_key AS key, f.uploader_id::int AS "uploaderId",
+         f.message_id IS NOT NULL AS sent
+       FROM files f LEFT JOIN messages m ON m.id = f.message_id WHERE f.id = $1 AND m.deleted_at IS NULL`,
       [req.params.id],
     )).rows[0];
-    if (!f || !(await canRead(db, req.user.id, f.conversationId))) return reply.code(404).send(NOT_FOUND);
+    if (!f || (!f.sent && f.uploaderId !== req.user.id) || !(await canRead(db, req.user.id, f.conversationId))) return reply.code(404).send(NOT_FOUND);
     const range = /^bytes=\d*-\d*$/.test(req.headers.range ?? "") ? req.headers.range : undefined;
     let obj;
     try {
@@ -99,8 +102,9 @@ export async function fileRoutes(app: FastifyInstance) {
     { preHandler: [requireUser, requireMember], schema: { params: idParams } },
     async (req) =>
       (await db.query(
-        `SELECT id::int AS id, name, size::int AS size, mime, uploader_id::int AS "uploaderId", message_id::int AS "messageId", created_at AS "createdAt"
-         FROM files WHERE conversation_id = $1 AND message_id IS NOT NULL ORDER BY id DESC LIMIT 200`,
+        `SELECT f.id::int AS id, f.name, f.size::int AS size, f.mime, f.uploader_id::int AS "uploaderId", f.message_id::int AS "messageId", f.created_at AS "createdAt"
+         FROM files f JOIN messages m ON m.id = f.message_id AND m.deleted_at IS NULL
+         WHERE f.conversation_id = $1 ORDER BY f.id DESC LIMIT 200`,
         [req.params.id],
       )).rows,
   );

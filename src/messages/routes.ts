@@ -151,7 +151,12 @@ export async function messageRoutes(app: FastifyInstance) {
       const message = await find(messageId);
       // Replays publish again so a retry after a crash still delivers; clients dedupe by id.
       await publish(app, conversationId, { type: "message.created", message });
-      if (created && parentId !== null) await publish(app, conversationId, { type: "thread.updated", message: await find(parentId) });
+      if (created && parentId !== null) {
+        await publish(app, conversationId, { type: "thread.updated", message: await find(parentId) });
+        const { rows } = await db.query<{ id: number }>(
+          "SELECT user_id::int AS id FROM thread_followers WHERE message_id = $1 AND user_id <> $2 ORDER BY user_id", [parentId, req.user.id]);
+        if (rows.length) await publish(app, null, { type: "thread.reply", to: rows.map((r) => r.id), message });
+      }
       await notifyMentioned(newlyMentioned, message);
       return reply.code(created ? 201 : 200).send(message);
     },
@@ -195,11 +200,10 @@ export async function messageRoutes(app: FastifyInstance) {
       if (m.userId !== req.user.id && !req.user.isAdmin) return reply.code(403).send({ error: "Only the author or an admin can delete a message" });
       const { rowCount } = await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1 AND deleted_at IS NULL", [m.id]);
       // The files go with the message: stored objects first, then their rows.
-      const gone = (await db.query<{ id: number; key: string }>("SELECT id::int AS id, storage_key AS key FROM files WHERE message_id = $1", [m.id])).rows;
-      if (gone.length && app.config.s3) {
-        await storage(app).del(gone.map((f) => f.key));
-        await db.query("DELETE FROM files WHERE id = ANY($1::bigint[])", [gone.map((f) => f.id)]);
-      }
+      // The files go with the message: rows first (so nothing serves them), then the stored objects.
+      const gone = (await db.query<{ key: string }>("DELETE FROM files WHERE message_id = $1 RETURNING storage_key AS key", [m.id])).rows;
+      if (gone.length && app.config.s3) await storage(app).del(gone.map((f) => f.key)).catch((err) => req.log.error({ err }, "file cleanup failed"));
+      await db.query("DELETE FROM reactions WHERE message_id = $1", [m.id]);
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.deleted", message });
       if (rowCount && m.parentId !== null) {

@@ -38,12 +38,12 @@ export function storage(app: FastifyInstance): Storage {
 
 /** Removes uploads never attached to a message within a day. Returns how many were removed. */
 export async function cleanupOrphans(app: FastifyInstance): Promise<number> {
-  const { rows } = await app.db.query<{ id: number; key: string }>(
-    "SELECT id::int AS id, storage_key AS key FROM files WHERE message_id IS NULL AND created_at < now() - interval '24 hours' LIMIT 1000",
+  // Rows go first, in one statement: an upload attached meanwhile is no longer unattached and is kept.
+  const { rows } = await app.db.query<{ key: string }>(
+    `DELETE FROM files WHERE id IN (SELECT id FROM files WHERE message_id IS NULL AND created_at < now() - interval '24 hours' LIMIT 1000)
+       AND message_id IS NULL RETURNING storage_key AS key`,
   );
-  if (!rows.length) return 0;
-  await storage(app).del(rows.map((r) => r.key));
-  await app.db.query("DELETE FROM files WHERE id = ANY($1::bigint[]) AND message_id IS NULL", [rows.map((r) => r.id)]);
+  if (rows.length) await storage(app).del(rows.map((r) => r.key));
   return rows.length;
 }
 

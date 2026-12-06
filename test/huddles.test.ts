@@ -7,7 +7,7 @@ type Who = { cookie: string; user: { id: number } };
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function setup(over = {}) {
-  const app = await makeApp({ huddleTtlMs: 300, ...over });
+  const app = await makeApp({ huddleTtlMs: 300, huddleSweepMs: 3_600_000, ...over }); // tests sweep by hand
   const ana = await signIn(app, "ana@techomato.com");
   const ben = await signIn(app, "ben@techomato.com");
   const cara = await signIn(app, "cara@techomato.com");
@@ -82,4 +82,23 @@ test("without LiveKit settings huddles answer 503 and /me says so", async () => 
   const { ana, call, gen } = await setup({ livekit: undefined });
   expect((await call(ana, "POST", `/conversations/${gen}/huddle/join`)).statusCode).toBe(503);
   expect((await call(ana, "GET", "/me")).json().features).toMatchObject({ huddles: false });
+});
+
+test("leaving a channel takes you out of its huddle; tokens are short-lived", async () => {
+  const { app, ana, ben, call, events } = await setup();
+  const ch = (await call(ana, "POST", "/channels", { name: "proj", isPrivate: false })).json().id;
+  await call(ben, "POST", `/channels/${ch}/join`);
+  const { token } = (await call(ben, "POST", `/conversations/${ch}/huddle/join`)).json();
+  const claims = await new TokenVerifier(app.config.livekit!.apiKey, app.config.livekit!.apiSecret).verify(token);
+  expect(claims.exp! - claims.nbf!).toBeLessThanOrEqual(600); // only needed to connect
+  await call(ben, "POST", `/channels/${ch}/leave`);
+  expect(events("huddle.updated").at(-1)).toMatchObject({ conversationId: ch, userIds: [] });
+  expect((await call(ana, "GET", "/huddles")).json()).toEqual([]);
+});
+
+test("two people joining at once are both announced", async () => {
+  const { ana, ben, call, gen, events } = await setup();
+  await Promise.all([call(ana, "POST", `/conversations/${gen}/huddle/join`), call(ben, "POST", `/conversations/${gen}/huddle/join`)]);
+  const last = events("huddle.updated").at(-1);
+  expect(last.userIds).toEqual([ana.user.id, ben.user.id]);
 });

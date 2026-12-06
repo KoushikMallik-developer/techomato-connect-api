@@ -3,6 +3,7 @@ import type pg from "pg";
 import { requireUser } from "../auth/guard.js";
 import { publish } from "../live/publish.js";
 import { requireMember } from "./access.js";
+import { removeFromHuddle } from "../huddles/routes.js";
 
 export type Conversation = {
   id: number;
@@ -195,6 +196,7 @@ export async function conversationRoutes(app: FastifyInstance) {
     if (ch.name === "general") return reply.code(400).send(GENERAL);
     await db.query("DELETE FROM members WHERE conversation_id = $1 AND user_id = $2", [ch.id, req.user.id]);
     await publish(app, ch.id, { type: "member.left", conversationId: ch.id, userId: req.user.id });
+    await removeFromHuddle(app, ch.id, req.user.id);
     return reply.code(204).send();
   });
 
