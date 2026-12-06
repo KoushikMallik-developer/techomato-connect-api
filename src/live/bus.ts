@@ -4,25 +4,28 @@ import { CHANNEL, type LiveEvent } from "./publish.js";
 /**
  * Every instance, the publisher included, delivers what arrives on the Redis channel, so each event
  * is delivered once per instance. A subscribed connection can run no other command, hence its own.
- * Events are handled one at a time, in order, so a membership refresh lands before the next event.
+ * Events are handled one at a time, in order, so a membership refresh lands before the next event;
+ * the returned enqueue runs other membership work in that same order.
  */
 export async function subscribe(
   app: FastifyInstance,
   deliver: (conversationId: number | null, event: LiveEvent) => Promise<void>,
-): Promise<void> {
+): Promise<(job: () => unknown) => void> {
   const sub = app.redis.duplicate();
   sub.on("error", (err) => app.log.error(err));
-  let queue = Promise.resolve();
-  sub.on("message", (_channel: string, raw: string) => {
-    queue = queue
-      .then(() => {
-        const { conversationId, event } = JSON.parse(raw);
-        return deliver(conversationId, event);
-      })
-      .catch((err) => app.log.error(err));
-  });
+  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = (job: () => unknown) => {
+    queue = queue.then(job).catch((err) => app.log.error(err));
+  };
+  sub.on("message", (_channel: string, raw: string) =>
+    enqueue(() => {
+      const { conversationId, event } = JSON.parse(raw);
+      return deliver(conversationId, event);
+    }),
+  );
   await sub.subscribe(CHANNEL);
   app.addHook("onClose", async () => {
     sub.disconnect();
   });
+  return enqueue;
 }

@@ -3,12 +3,12 @@ import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
 import { COOKIE } from "../auth/guard.js";
-import { userForToken } from "../auth/sessions.js";
+import { hashToken, userForToken } from "../auth/sessions.js";
 import { subscribe } from "./bus.js";
 import { publish, type LiveEvent } from "./publish.js";
 import * as presence from "./presence.js";
 
-const PING_MS = 25_000;
+const CLOSE_WAIT_MS = 2_000; // then stragglers are cut off, well inside the platform's 30 s stop window
 const OFFLINE_GRACE_MS = 1_000; // a page reload should not flash offline
 const SIGNED_OUT = 4401;
 
@@ -19,18 +19,21 @@ export async function liveRoutes(app: FastifyInstance) {
   const people = new Map<number, Person>();
   const instance = randomUUID();
   const alive = new WeakSet<WebSocket>();
+  const sessions = new Map<WebSocket, string>(); // every open socket's session token hash
   let closing = false;
   const fail = (err: unknown) => app.log.error(err);
 
+  const memberships = async (userId: number) =>
+    new Set((await app.db.query<{ id: number }>("SELECT conversation_id::int AS id FROM members WHERE user_id = $1", [userId])).rows.map((r) => r.id));
   const loadConvs = async (userId: number) => {
-    const { rows } = await app.db.query<{ id: number }>("SELECT conversation_id::int AS id FROM members WHERE user_id = $1", [userId]);
+    const convs = await memberships(userId);
     const person = people.get(userId);
-    if (person) person.convs = new Set(rows.map((r) => r.id));
+    if (person) person.convs = convs;
   };
   const send = (ws: WebSocket, frame: string) => ws.readyState === ws.OPEN && ws.send(frame);
   const sendTo = (userId: number, frame: string) => people.get(userId)?.sockets.forEach((ws) => send(ws, frame));
 
-  await subscribe(app, async (conversationId, event: LiveEvent & Record<string, any>) => {
+  const enqueue = await subscribe(app, async (conversationId, event: LiveEvent & Record<string, any>) => {
     if (conversationId === null) {
       if (event.type === "read") {
         const { userId, ...frame } = event;
@@ -59,13 +62,30 @@ export async function liveRoutes(app: FastifyInstance) {
   });
 
   await app.register(websocket, {
+    options: { maxPayload: 4096 },
     preClose(done) {
       closing = true;
       clearInterval(ticker);
-      for (const ws of this.websocketServer.clients) ws.close(1001, "Server shutting down");
-      this.websocketServer.close(() => done());
+      const { clients } = this.websocketServer;
+      for (const ws of clients) ws.close(1001, "Server shutting down");
+      const cutOff = setTimeout(() => clients.forEach((ws) => ws.terminate()), CLOSE_WAIT_MS);
+      this.websocketServer.close(() => {
+        clearTimeout(cutOff);
+        done();
+      });
     },
   });
+
+  // Signed out, signed out everywhere or expired: close with 4401. One query for all local sockets.
+  const checkSessions = async () => {
+    if (!sessions.size) return;
+    const { rows } = await app.db.query<{ token_hash: string }>(
+      "SELECT token_hash FROM sessions WHERE token_hash = ANY($1) AND expires_at > now()",
+      [[...new Set(sessions.values())]],
+    );
+    const valid = new Set(rows.map((r) => r.token_hash));
+    for (const [ws, hash] of sessions) if (!valid.has(hash)) ws.close(SIGNED_OUT, "Signed out");
+  };
 
   const ticker = setInterval(() => {
     for (const [userId, person] of people) {
@@ -76,7 +96,8 @@ export async function liveRoutes(app: FastifyInstance) {
       }
       presence.refresh(app, userId, instance, person.activeAt).catch(fail);
     }
-  }, PING_MS);
+    checkSessions().catch(fail);
+  }, app.config.pingMs ?? 25_000);
   ticker.unref();
 
   app.get(
@@ -95,10 +116,7 @@ export async function liveRoutes(app: FastifyInstance) {
     (ws, req) => {
       if (!req.user) return ws.close(SIGNED_OUT, "Signed out");
       const userId = req.user.id;
-      let person = people.get(userId);
-      if (!person) people.set(userId, (person = { sockets: new Set(), convs: new Set(), activeAt: Date.now() }));
-      person.sockets.add(ws);
-      person.activeAt = Date.now();
+      sessions.set(ws, hashToken(req.cookies[COOKIE]!));
       alive.add(ws);
       ws.on("pong", () => alive.add(ws));
 
@@ -124,10 +142,9 @@ export async function liveRoutes(app: FastifyInstance) {
       });
 
       ws.on("close", () => {
+        sessions.delete(ws);
         const me = people.get(userId);
-        if (!me) return;
-        me.sockets.delete(ws);
-        if (me.sockets.size) return;
+        if (!me?.sockets.delete(ws) || me.sockets.size) return;
         people.delete(userId);
         if (closing) return; // shortcut: on shutdown the presence keys simply expire; clients reconnect elsewhere.
         setTimeout(() => {
@@ -135,11 +152,21 @@ export async function liveRoutes(app: FastifyInstance) {
         }, OFFLINE_GRACE_MS).unref();
       });
 
-      (async () => {
-        await loadConvs(userId);
-        for (const p of await presence.snapshot(app)) send(ws, JSON.stringify({ type: "presence", ...p }));
-        await presence.markActive(app, userId, instance);
-      })().catch(fail);
+      // Load membership in event order and only then start delivering, so no event in between is lost
+      // and a load read before a later member.* event cannot overwrite that event's refresh.
+      enqueue(async () => {
+        const convs = await memberships(userId);
+        if (ws.readyState !== ws.OPEN) return;
+        let person = people.get(userId);
+        if (!person) people.set(userId, (person = { sockets: new Set(), convs, activeAt: Date.now() }));
+        person.convs = convs;
+        person.sockets.add(ws);
+        person.activeAt = Date.now();
+        (async () => {
+          for (const p of await presence.snapshot(app)) send(ws, JSON.stringify({ type: "presence", ...p }));
+          await presence.markActive(app, userId, instance);
+        })().catch(fail);
+      });
     },
   );
 }

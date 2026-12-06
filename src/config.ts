@@ -11,6 +11,8 @@ export type Config = {
   adminEmails: Set<string>;
   /** Number of proxies in front of the API whose X-Forwarded-For entries are trusted; 0 trusts none. */
   trustProxy: number;
+  /** WebSocket ping (and session re-check) interval; tests shorten it. Default 25 s. */
+  pingMs?: number;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
