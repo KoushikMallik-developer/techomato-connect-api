@@ -12,7 +12,8 @@ services:
     image: greenmail/standalone:2.1.3
     environment:
       GREENMAIL_OPTS: >-
-        -Dgreenmail.setup.test.imaps -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.setup.test.imaps -Dgreenmail.tls.keystore.file=/certs/greenmail.p12 -Dgreenmail.tls.keystore.password=changeit -Dgreenmail.hostname=0.0.0.0
         -Dgreenmail.users=ana:right-pass@techomato.com,ben:right-pass@techomato.com,cara:right-pass@techomato.com
         -Dgreenmail.users.login=email
+    volumes: ["./test/certs/greenmail.p12:/certs/greenmail.p12:ro"]
     ports: ["3993:3993"]
