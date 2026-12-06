@@ -4,6 +4,7 @@ import { afterAll, expect, test } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { displayNameFor } from "../src/auth/routes.js";
+import { ipBucket } from "../src/auth/limits.js";
 import { makeApp, testConfig } from "./helpers.js";
 
 const origin = testConfig().webOrigin;
@@ -256,4 +257,14 @@ test("stored token is a sha256, not the token", async () => {
   const token = cookieOf(r).connect_session;
   const { rows } = await app.db.query("SELECT token_hash FROM sessions");
   expect(rows).toEqual([{ token_hash: createHash("sha256").update(token).digest("hex") }]);
+});
+
+test("ipBucket: IPv4 as is, IPv4-mapped unwrapped, other IPv6 by /64", () => {
+  expect(ipBucket("9.9.9.9")).toBe("9.9.9.9");
+  expect(ipBucket("::ffff:1.2.3.4")).toBe("1.2.3.4");
+  expect(ipBucket("2001:db8:1:2:aaaa::1")).toBe(ipBucket("2001:db8:1:2:bbbb::2"));
+  expect(ipBucket("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
+  expect(ipBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
+  expect(ipBucket("::1")).toBe("0:0:0:0::/64");
+  expect(ipBucket("2001:DB8:1:3::1")).not.toBe(ipBucket("2001:db8:1:2::1"));
 });

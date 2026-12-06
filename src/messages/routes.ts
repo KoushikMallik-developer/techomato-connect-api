@@ -21,11 +21,11 @@ const cols = `id::int AS id, conversation_id::int AS "conversationId", user_id::
 const id = { type: "integer", minimum: 1 };
 const idParams = { type: "object", properties: { id }, required: ["id"] };
 const bodySchema = (extra: object = {}, required = ["body"]) => ({
-  type: "object", required, additionalProperties: false, properties: { body: { type: "string" }, ...extra },
+  type: "object", required, additionalProperties: false, properties: { body: { type: "string", maxLength: 10000 }, ...extra },
 });
 const BAD_BODY = { error: "Message must be 1 to 10,000 characters" };
 const ARCHIVED = { error: "This channel is archived" };
-const validBody = (s: string) => s.length >= 1 && s.length <= 10000;
+const validBody = (s: string) => s.trim().length >= 1; // the schema caps the raw length at 10,000
 
 export async function messageRoutes(app: FastifyInstance) {
   const { db } = app;
@@ -72,8 +72,8 @@ export async function messageRoutes(app: FastifyInstance) {
       schema: { params: idParams, body: bodySchema({ clientId: { type: "string", format: "uuid" } }, ["body", "clientId"]) },
     },
     async (req, reply) => {
-      const body = req.body.body; // stored as typed; only the length rule looks at the trimmed text
-      if (!validBody(body.trim())) return reply.code(400).send(BAD_BODY);
+      const body = req.body.body; // stored as typed; only the not-empty rule looks at the trimmed text
+      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
       const conversationId = req.params.id;
       if (await archived(conversationId)) return reply.code(403).send(ARCHIVED);
       // Insert and read marker commit together; the event goes out after commit.
@@ -130,7 +130,7 @@ export async function messageRoutes(app: FastifyInstance) {
       if (!m) return;
       if (m.userId !== req.user.id) return reply.code(403).send({ error: "Only the author can edit a message" });
       const body = req.body.body;
-      if (!validBody(body.trim())) return reply.code(400).send(BAD_BODY);
+      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
       if (await archived(m.conversationId)) return reply.code(403).send(ARCHIVED);
       await db.query("UPDATE messages SET body = $2, edited_at = now() WHERE id = $1", [m.id, body]);
       const message = await find(m.id);
@@ -146,7 +146,7 @@ export async function messageRoutes(app: FastifyInstance) {
       const m = await load(req.params.id, req.user.id, reply);
       if (!m) return;
       if (m.userId !== req.user.id && !req.user.isAdmin) return reply.code(403).send({ error: "Only the author or an admin can delete a message" });
-      await db.query("UPDATE messages SET deleted_at = now() WHERE id = $1", [m.id]);
+      await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1", [m.id]);
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.deleted", message });
       return message;

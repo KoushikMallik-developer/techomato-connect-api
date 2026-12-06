@@ -59,7 +59,7 @@ export async function liveRoutes(app: FastifyInstance) {
       person.sockets.forEach((ws) => send(ws, frame));
     }
     if (event.type === "member.left") for (const id of here) await loadConvs(id);
-  });
+  }, () => sessions.forEach((_hash, ws) => ws.close(1012, "Reconnect to catch up")));
 
   await app.register(websocket, {
     options: { maxPayload: 4096 },
@@ -155,7 +155,13 @@ export async function liveRoutes(app: FastifyInstance) {
       // Load membership in event order and only then start delivering, so no event in between is lost
       // and a load read before a later member.* event cannot overwrite that event's refresh.
       enqueue(async () => {
-        const convs = await memberships(userId);
+        let convs: Set<number>;
+        try {
+          convs = await memberships(userId);
+        } catch (err) {
+          fail(err);
+          return ws.close(1011, "Try again"); // otherwise the socket stays open but never gets events
+        }
         if (ws.readyState !== ws.OPEN) return;
         let person = people.get(userId);
         if (!person) people.set(userId, (person = { sockets: new Set(), convs, activeAt: Date.now() }));

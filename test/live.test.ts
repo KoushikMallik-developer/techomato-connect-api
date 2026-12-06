@@ -239,3 +239,26 @@ test("an oversized frame closes only that socket (1009); the server keeps workin
   benSock.ws.send(JSON.stringify({ type: "typing", conversationId: dm }));
   await until(() => anaSock.of("typing").length > 0);
 });
+
+test("after the Redis subscriber reconnects, open sockets are closed with 1012 so clients catch up", async () => {
+  const { a, ana, connect } = await setup();
+  const sock = await connect(ana, 0);
+  await a.redis.client("KILL", "TYPE", "pubsub"); // drops every instance's subscriber; ioredis reconnects
+  expect(await Promise.race([sock.closed, pause(3000).then(() => "still open")])).toBe(1012);
+});
+
+test("a failed membership load closes the socket with 1011", async () => {
+  const { b, ana, connect } = await setup();
+  const db = b.db as any;
+  const query = db.query.bind(db);
+  let failed = false;
+  db.query = async (...args: any[]) => {
+    if (!failed && String(args[0]).includes("SELECT conversation_id")) {
+      failed = true;
+      throw new Error("db down");
+    }
+    return query(...args);
+  };
+  const sock = await connect(ana, 1);
+  expect(await Promise.race([sock.closed, pause(1000).then(() => "still open")])).toBe(1011);
+});

@@ -45,6 +45,10 @@ test("body and clientId validation", async () => {
   expect((await send(ana, gen, "   ")).statusCode).toBe(400);
   expect((await send(ana, gen, "x".repeat(10001))).statusCode).toBe(400);
   expect((await send(ana, gen, "x".repeat(10000))).statusCode).toBe(201);
+  const padded = "x" + " ".repeat(10000); // the raw text is stored, so its length counts, not the trimmed one
+  expect((await send(ana, gen, padded)).statusCode).toBe(400);
+  const m = (await send(ana, gen, "short")).json();
+  expect((await call(ana, "PATCH", `/messages/${m.id}`, { body: padded })).statusCode).toBe(400);
   expect((await send(ana, gen, "ok", "nope")).statusCode).toBe(400);
   expect((await call(ana, "POST", `/conversations/${gen}/messages`, { body: "ok" })).statusCode).toBe(400);
 });
@@ -67,6 +71,7 @@ test("edit by author only; delete by author or admin; deleted stays in history",
   expect((await call(ben, "DELETE", `/messages/${m.id}`)).statusCode).toBe(404);
   const hist = (await call(ben, "GET", `/conversations/${gen}/messages`)).json();
   expect(hist).toMatchObject([{ id: m.id, body: "" }]);
+  expect((await app.db.query("SELECT body FROM messages WHERE id = $1", [m.id])).rows[0].body).toBe(""); // text is gone, not hidden
 });
 
 test("unread counts and read only moves forward", async () => {
