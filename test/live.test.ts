@@ -262,3 +262,16 @@ test("a failed membership load closes the socket with 1011", async () => {
   const sock = await connect(ana, 1);
   expect(await Promise.race([sock.closed, pause(1000).then(() => "still open")])).toBe(1011);
 });
+
+test("a mention event reaches only the mentioned person, without the address list", async () => {
+  const { a, ana, ben, cara, call, connect } = await setup();
+  const gen = (await a.db.query("SELECT id::int FROM conversations WHERE name = 'general'")).rows[0].id;
+  const benSock = await connect(ben, 1);
+  const caraSock = await connect(cara, 0);
+  await call(a, ana, "POST", `/conversations/${gen}/messages`, { body: `hi <@${ben.user.id}>`, clientId: randomUUID() });
+  await until(() => benSock.of("mention").length > 0);
+  await pause(200);
+  expect(benSock.of("mention")[0]).not.toHaveProperty("to");
+  expect(benSock.of("mention")[0].message.body).toBe(`hi <@${ben.user.id}>`);
+  expect(caraSock.of("mention")).toEqual([]);
+});

@@ -35,6 +35,12 @@ export async function liveRoutes(app: FastifyInstance) {
 
   const enqueue = await subscribe(app, async (conversationId, event: LiveEvent & Record<string, any>) => {
     if (conversationId === null) {
+      if (Array.isArray(event.to)) {
+        const { to, ...rest } = event; // addressed to these people only
+        const frame = JSON.stringify(rest);
+        for (const userId of to as number[]) sendTo(userId, frame);
+        return;
+      }
       if (event.type === "read") {
         const { userId, ...frame } = event;
         return sendTo(userId, JSON.stringify(frame));

@@ -10,6 +10,9 @@ import { userRoutes } from "./users/routes.js";
 import { conversationRoutes } from "./conversations/routes.js";
 import { messageRoutes } from "./messages/routes.js";
 import { liveRoutes } from "./live/socket.js";
+import { messageExtraRoutes } from "./messages/extras.js";
+import { groupRoutes } from "./groups/routes.js";
+import { searchRoutes } from "./search/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -60,6 +63,9 @@ export async function buildApp(
   });
   await app.register(conversationRoutes);
   await app.register(messageRoutes);
+  await app.register(messageExtraRoutes);
+  await app.register(groupRoutes);
+  await app.register(searchRoutes);
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(liveRoutes);

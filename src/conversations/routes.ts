@@ -16,6 +16,9 @@ export type Conversation = {
   unread: number;
   lastReadId: number | null;
   lastMessageId: number | null;
+  mentions: number;
+  notify: "all" | "mentions" | "nothing";
+  muted: boolean;
 };
 
 const select = `
@@ -23,9 +26,16 @@ const select = `
     c.created_by::int AS "createdBy",
     (SELECT coalesce(array_agg(user_id::int ORDER BY user_id), '{}') FROM members WHERE conversation_id = c.id) AS "memberIds",
     (SELECT count(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL
-       AND m.user_id <> $1 AND m.id > me.last_read_id) AS unread,
+       AND (m.parent_id IS NULL OR m.also_in_channel) AND m.user_id <> $1 AND m.id > me.last_read_id) AS unread,
     me.last_read_id::int AS "lastReadId",
-    (SELECT max(id)::int FROM messages WHERE conversation_id = c.id) AS "lastMessageId"
+    (SELECT max(id)::int FROM messages m WHERE m.conversation_id = c.id AND (m.parent_id IS NULL OR m.also_in_channel)) AS "lastMessageId",
+    -- unread mentions: in the channel by its read marker, in a thread by that thread's
+    (SELECT count(*)::int FROM mentions x JOIN messages m ON m.id = x.message_id
+       WHERE x.user_id = $1 AND x.conversation_id = c.id AND m.deleted_at IS NULL
+         AND m.id > CASE WHEN m.parent_id IS NULL OR m.also_in_channel THEN me.last_read_id
+           ELSE coalesce((SELECT last_read_reply_id FROM thread_followers f WHERE f.message_id = m.parent_id AND f.user_id = $1), 0) END) AS mentions,
+    coalesce(me.notify, CASE WHEN c.kind = 'dm' THEN 'all' ELSE 'mentions' END) AS notify,
+    coalesce(me.muted, false) AS muted
   FROM conversations c LEFT JOIN members me ON me.conversation_id = c.id AND me.user_id = $1`;
 
 const list = async (db: pg.Pool | pg.PoolClient, viewer: number, where: string) =>
@@ -36,7 +46,7 @@ export async function getConversation(db: pg.Pool | pg.PoolClient, viewer: numbe
 }
 
 /** Events go to every member, so they omit the actor's own read state. */
-const shared = ({ unread, lastReadId, ...rest }: Conversation) => rest;
+const shared = ({ unread, lastReadId, mentions, notify, muted, ...rest }: Conversation) => rest;
 
 const NAME_RE = "^[a-z0-9_-]{1,80}$";
 const idParams = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };
@@ -63,6 +73,28 @@ export async function conversationRoutes(app: FastifyInstance) {
     await publish(app, id, { type: "conversation.updated", conversation: shared(conversation) });
     return conversation;
   };
+
+  app.patch<{ Params: { id: number }; Body: { notify?: Conversation["notify"]; muted?: boolean } }>(
+    "/conversations/:id/prefs",
+    {
+      preHandler: pre,
+      schema: {
+        params: idParams,
+        body: {
+          type: "object", minProperties: 1, additionalProperties: false,
+          properties: { notify: { enum: ["all", "mentions", "nothing"] }, muted: { type: "boolean" } },
+        },
+      },
+    },
+    async (req) => {
+      await db.query("UPDATE members SET notify = coalesce($3, notify), muted = coalesce($4, muted) WHERE conversation_id = $1 AND user_id = $2", [
+        req.params.id, req.user.id, req.body.notify ?? null, req.body.muted ?? null,
+      ]);
+      const conversation = await getConversation(db, req.user.id, req.params.id);
+      await publish(app, null, { type: "prefs", to: [req.user.id], conversationId: conversation.id, notify: conversation.notify, muted: conversation.muted });
+      return conversation;
+    },
+  );
 
   app.get("/conversations", { preHandler: requireUser }, async (req) =>
     list(db, req.user.id, "me.user_id IS NOT NULL"));
