@@ -57,6 +57,8 @@ test("threads: bad parents, followers, unread threads, non-members", async () =>
   const hidden = await send(ana, priv, "hidden");
   expect((await bad({ parentId: hidden.id })).statusCode).toBe(400); // other conversation
   expect((await call(cara, "GET", `/messages/${hidden.id}/replies`)).statusCode).toBe(404);
+  expect((await call(cara, "GET", `/messages/${hidden.id}`)).statusCode).toBe(404);
+  expect((await call(cara, "GET", `/messages/${parent.id}`)).json()).toMatchObject({ id: parent.id, replyCount: 1 });
 
   // ana (author) follows; she has one unread reply.
   let threads = (await call(ana, "GET", "/threads")).json();

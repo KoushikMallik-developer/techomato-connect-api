@@ -28,6 +28,12 @@ export async function messageExtraRoutes(app: FastifyInstance) {
     return m;
   };
 
+  app.get<{ Params: { id: number } }>("/messages/:id", { preHandler: requireUser, schema: { params: params("id") } }, async (req, reply) => {
+    const m = await findMessage(db, req.params.id);
+    if (!m || !(await canRead(db, req.user.id, m.conversationId))) return reply.code(404).send(NOT_FOUND);
+    return m;
+  });
+
   // ---- threads
   app.get<{ Params: { id: number }; Querystring: { after?: number } }>(
     "/messages/:id/replies",

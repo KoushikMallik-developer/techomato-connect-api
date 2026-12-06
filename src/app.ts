@@ -54,7 +54,7 @@ export async function buildApp(
   });
 
   await app.register(cookie);
-  await app.register(cors, { origin: config.webOrigin, credentials: true });
+  await app.register(cors, { origin: config.webOrigin, credentials: true, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] });
   // CSRF guard: every write must come from the web app.
   app.addHook("onRequest", async (req, reply) => {
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin !== config.webOrigin) {
