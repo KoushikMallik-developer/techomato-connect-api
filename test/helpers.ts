@@ -19,6 +19,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     adminEmails: new Set(["ana@techomato.com"]),
     trustProxy: 0,
     s3: { endpoint: "http://localhost:53900", region: "garage", bucket: "connect-test", accessKeyId: "GK0123456789abcdef01234567", secretAccessKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+    livekit: { url: "ws://localhost:7880", apiKey: "devkey", apiSecret: "secret" },
     ...overrides,
   };
 }
