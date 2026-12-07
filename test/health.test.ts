@@ -26,3 +26,12 @@ test("TRUST_PROXY is a hop count, default 1", () => {
 test("ALLOWED_DOMAIN is lower-cased", () => {
   expect(loadConfig({ ...base, ALLOWED_DOMAIN: "Techomato.COM" }).allowedDomain).toBe("techomato.com");
 });
+
+test("CORS preflight allows every method the web app uses", async () => {
+  const app = await makeApp();
+  const res = await app.inject({
+    method: "OPTIONS", url: "/saved/1",
+    headers: { origin: app.config.webOrigin, "access-control-request-method": "PUT" },
+  });
+  for (const m of ["PUT", "PATCH", "DELETE"]) expect(res.headers["access-control-allow-methods"]).toContain(m);
+});

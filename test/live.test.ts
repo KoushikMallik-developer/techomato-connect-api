@@ -262,3 +262,27 @@ test("a failed membership load closes the socket with 1011", async () => {
   const sock = await connect(ana, 1);
   expect(await Promise.race([sock.closed, pause(1000).then(() => "still open")])).toBe(1011);
 });
+
+test("a mention event reaches only the mentioned person, without the address list", async () => {
+  const { a, ana, ben, cara, call, connect } = await setup();
+  const gen = (await a.db.query("SELECT id::int FROM conversations WHERE name = 'general'")).rows[0].id;
+  const benSock = await connect(ben, 1);
+  const caraSock = await connect(cara, 0);
+  await call(a, ana, "POST", `/conversations/${gen}/messages`, { body: `hi <@${ben.user.id}>`, clientId: randomUUID() });
+  await until(() => benSock.of("mention").length > 0);
+  await pause(200);
+  expect(benSock.of("mention")[0]).not.toHaveProperty("to");
+  expect(benSock.of("mention")[0].message.body).toBe(`hi <@${ben.user.id}>`);
+  expect(caraSock.of("mention")).toEqual([]);
+});
+
+test("reaction and thread events reach the other members live", async () => {
+  const { a, ana, ben, call, connect } = await setup();
+  const gen = (await a.db.query("SELECT id::int FROM conversations WHERE name = 'general'")).rows[0].id;
+  const anaSock = await connect(ana, 0);
+  const m = (await call(a, ana, "POST", `/conversations/${gen}/messages`, { body: "plan?", clientId: randomUUID() })).json();
+  const res = await a.inject({ method: "PUT", url: `/messages/${m.id}/reactions/${encodeURIComponent("🎉")}`, headers: { origin: a.config.webOrigin, cookie: ben.cookie } });
+  expect(res.statusCode).toBe(204);
+  await until(() => anaSock.of("reaction.added").length > 0);
+  expect(anaSock.of("reaction.added")[0]).toMatchObject({ messageId: m.id, emoji: "🎉", userId: ben.user.id });
+});

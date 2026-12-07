@@ -1,22 +1,13 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type pg from "pg";
 import { requireUser } from "../auth/guard.js";
 import { publish } from "../live/publish.js";
 import { canRead, requireMember } from "../conversations/access.js";
+import { resolveMentions } from "../mentions.js";
+import { findMessage, inChannel, messageCols, type Message } from "./query.js";
+import { storage } from "../files/storage.js";
 
-export type Message = {
-  id: number;
-  conversationId: number;
-  userId: number;
-  body: string;
-  createdAt: string;
-  editedAt: string | null;
-  deletedAt: string | null;
-  clientId: string | null;
-};
-
-const cols = `id::int AS id, conversation_id::int AS "conversationId", user_id::int AS "userId",
-  CASE WHEN deleted_at IS NULL THEN body ELSE '' END AS body, created_at AS "createdAt",
-  edited_at AS "editedAt", deleted_at AS "deletedAt", client_id AS "clientId"`;
+export type { Message } from "./query.js";
 
 const id = { type: "integer", minimum: 1 };
 const idParams = { type: "object", properties: { id }, required: ["id"] };
@@ -25,15 +16,26 @@ const bodySchema = (extra: object = {}, required = ["body"]) => ({
 });
 const BAD_BODY = { error: "Message must be 1 to 10,000 characters" };
 const ARCHIVED = { error: "This channel is archived" };
-const validBody = (s: string) => s.trim().length >= 1; // the schema caps the raw length at 10,000
+const validBody = (s: string, files = 0) => s.trim().length >= 1 || files > 0; // the schema caps the raw length at 10,000
+class BadFiles extends Error {}
 
 export async function messageRoutes(app: FastifyInstance) {
   const { db } = app;
 
   const archived = async (conversationId: number) =>
     (await db.query("SELECT 1 FROM conversations WHERE id = $1 AND archived_at IS NOT NULL", [conversationId])).rowCount === 1;
-  const find = async (messageId: number) =>
-    (await db.query<Message>(`SELECT ${cols} FROM messages WHERE id = $1`, [messageId])).rows[0];
+  const find = async (messageId: number) => (await findMessage(db, messageId))!;
+  /** Mentions not yet recorded for this message; returns the people newly mentioned. */
+  const recordMentions = async (q: pg.Pool | pg.PoolClient, message: { id: number; conversationId: number }, people: number[]) =>
+    people.length
+      ? (await q.query<{ id: number }>(
+          "INSERT INTO mentions (message_id, user_id, conversation_id) SELECT $1, unnest($2::bigint[]), $3 ON CONFLICT DO NOTHING RETURNING user_id::int AS id",
+          [message.id, people, message.conversationId],
+        )).rows.map((r) => r.id)
+      : [];
+  const notifyMentioned = async (to: number[], message: Message) => {
+    if (to.length) await publish(app, null, { type: "mention", to, message });
+  };
   const advanceRead = (conversationId: number, userId: number, upTo: number) =>
     db.query(
       "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2 RETURNING last_read_id::int AS \"lastReadId\"",
@@ -56,35 +58,54 @@ export async function messageRoutes(app: FastifyInstance) {
       const { before, after, limit } = req.query;
       const { rows } = await db.query<Message>(
         // Newest page below `before` (or newest overall) is read descending then flipped; `after` reads ascending.
-        `SELECT * FROM (SELECT ${cols} FROM messages WHERE conversation_id = $1
-           AND ($2::bigint IS NULL OR id < $2) AND ($3::bigint IS NULL OR id > $3)
-           ORDER BY CASE WHEN $3::bigint IS NULL THEN id END DESC, id ASC LIMIT $4) page ORDER BY id`,
+        `SELECT * FROM (SELECT ${messageCols} FROM messages m WHERE m.conversation_id = $1 AND ${inChannel}
+           AND ($2::bigint IS NULL OR m.id < $2) AND ($3::bigint IS NULL OR m.id > $3)
+           ORDER BY CASE WHEN $3::bigint IS NULL THEN m.id END DESC, m.id ASC LIMIT $4) page ORDER BY id`,
         [req.params.id, before ?? null, after ?? null, limit],
       );
       return rows;
     },
   );
 
-  app.post<{ Params: { id: number }; Body: { body: string; clientId: string } }>(
+  app.post<{ Params: { id: number }; Body: { body: string; clientId: string; parentId?: number; alsoInChannel?: boolean; fileIds?: number[] } }>(
     "/conversations/:id/messages",
     {
       preHandler: [requireUser, requireMember],
-      schema: { params: idParams, body: bodySchema({ clientId: { type: "string", format: "uuid" } }, ["body", "clientId"]) },
+      schema: {
+        params: idParams,
+        body: bodySchema({
+          clientId: { type: "string", format: "uuid" }, parentId: id, alsoInChannel: { type: "boolean" },
+          fileIds: { type: "array", items: id, maxItems: 10 },
+        }, ["body", "clientId"]),
+      },
     },
     async (req, reply) => {
       const body = req.body.body; // stored as typed; only the not-empty rule looks at the trimmed text
-      if (!validBody(body)) return reply.code(400).send(BAD_BODY);
+      const fileIds = [...new Set(req.body.fileIds ?? [])];
+      if (!validBody(body, fileIds.length)) return reply.code(400).send(BAD_BODY);
       const conversationId = req.params.id;
+      const parentId = req.body.parentId ?? null;
+      const alsoInChannel = parentId !== null && req.body.alsoInChannel === true;
       if (await archived(conversationId)) return reply.code(403).send(ARCHIVED);
+      let parentAuthor: number | null = null;
+      if (parentId !== null) {
+        const p = (await db.query<{ c: number; u: number; top: boolean; gone: boolean }>(
+          "SELECT conversation_id::int AS c, user_id::int AS u, parent_id IS NULL AS top, deleted_at IS NOT NULL AS gone FROM messages WHERE id = $1",
+          [parentId],
+        )).rows[0];
+        if (!p || p.c !== conversationId || !p.top || p.gone) return reply.code(400).send({ error: "You can reply only to a message in this conversation" });
+        parentAuthor = p.u;
+      }
+      const mentioned = await resolveMentions(app, db, conversationId, body, req.user.id);
       // Insert and read marker commit together; the event goes out after commit.
       const client = await db.connect();
-      let messageId: number, created: boolean;
+      let messageId: number, created: boolean, newlyMentioned: number[] = [];
       try {
         await client.query("BEGIN");
         const ins = await client.query<{ id: number }>(
-          `INSERT INTO messages (conversation_id, user_id, body, client_id) VALUES ($1, $2, $3, $4)
+          `INSERT INTO messages (conversation_id, user_id, body, client_id, parent_id, also_in_channel) VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (conversation_id, user_id, client_id) DO NOTHING RETURNING id::int AS id`,
-          [conversationId, req.user.id, body, req.body.clientId],
+          [conversationId, req.user.id, body, req.body.clientId, parentId, alsoInChannel],
         );
         created = ins.rowCount === 1;
         messageId = created
@@ -93,14 +114,36 @@ export async function messageRoutes(app: FastifyInstance) {
               "SELECT id::int AS id FROM messages WHERE conversation_id = $1 AND user_id = $2 AND client_id = $3",
               [conversationId, req.user.id, req.body.clientId],
             )).rows[0].id;
+        if (created && parentId !== null) {
+          await client.query("UPDATE messages SET reply_count = reply_count + 1, last_reply_at = now() WHERE id = $1", [parentId]);
+          await client.query(
+            "INSERT INTO thread_followers (message_id, user_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
+            [parentId, [...new Set([parentAuthor!, req.user.id, ...mentioned])]],
+          );
+          await client.query(
+            "UPDATE thread_followers SET last_read_reply_id = GREATEST(last_read_reply_id, $3) WHERE message_id = $1 AND user_id = $2",
+            [parentId, req.user.id, messageId],
+          );
+        }
+        if (created) newlyMentioned = await recordMentions(client, { id: messageId, conversationId }, mentioned);
+        if (created && fileIds.length) {
+          const { rowCount } = await client.query(
+            "UPDATE files SET message_id = $1 WHERE id = ANY($2::bigint[]) AND uploader_id = $3 AND conversation_id = $4 AND message_id IS NULL",
+            [messageId, fileIds, req.user.id, conversationId],
+          );
+          if (rowCount !== fileIds.length) throw new BadFiles();
+        }
         // A replay repairs a half-finished first attempt too (GREATEST makes it idempotent).
-        await client.query(
-          "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2",
-          [conversationId, req.user.id, messageId],
-        );
+        if (parentId === null || alsoInChannel) {
+          await client.query(
+            "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2",
+            [conversationId, req.user.id, messageId],
+          );
+        }
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK").catch(() => {});
+        if (err instanceof BadFiles) return reply.code(400).send({ error: "Attach only your own new uploads in this conversation" });
         throw err;
       } finally {
         client.release();
@@ -108,6 +151,13 @@ export async function messageRoutes(app: FastifyInstance) {
       const message = await find(messageId);
       // Replays publish again so a retry after a crash still delivers; clients dedupe by id.
       await publish(app, conversationId, { type: "message.created", message });
+      if (created && parentId !== null) {
+        await publish(app, conversationId, { type: "thread.updated", message: await find(parentId) });
+        const { rows } = await db.query<{ id: number }>(
+          "SELECT user_id::int AS id FROM thread_followers WHERE message_id = $1 AND user_id <> $2 ORDER BY user_id", [parentId, req.user.id]);
+        if (rows.length) await publish(app, null, { type: "thread.reply", to: rows.map((r) => r.id), message });
+      }
+      await notifyMentioned(newlyMentioned, message);
       return reply.code(created ? 201 : 200).send(message);
     },
   );
@@ -135,6 +185,8 @@ export async function messageRoutes(app: FastifyInstance) {
       await db.query("UPDATE messages SET body = $2, edited_at = now() WHERE id = $1", [m.id, body]);
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.updated", message });
+      // Only people newly mentioned by the edit hear about it.
+      await notifyMentioned(await recordMentions(db, m, await resolveMentions(app, db, m.conversationId, body, req.user.id)), message);
       return message;
     },
   );
@@ -146,9 +198,18 @@ export async function messageRoutes(app: FastifyInstance) {
       const m = await load(req.params.id, req.user.id, reply);
       if (!m) return;
       if (m.userId !== req.user.id && !req.user.isAdmin) return reply.code(403).send({ error: "Only the author or an admin can delete a message" });
-      await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1", [m.id]);
+      const { rowCount } = await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1 AND deleted_at IS NULL", [m.id]);
+      // The files go with the message: stored objects first, then their rows.
+      // The files go with the message: rows first (so nothing serves them), then the stored objects.
+      const gone = (await db.query<{ key: string }>("DELETE FROM files WHERE message_id = $1 RETURNING storage_key AS key", [m.id])).rows;
+      if (gone.length && app.config.s3) await storage(app).del(gone.map((f) => f.key)).catch((err) => req.log.error({ err }, "file cleanup failed"));
+      await db.query("DELETE FROM reactions WHERE message_id = $1", [m.id]);
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.deleted", message });
+      if (rowCount && m.parentId !== null) {
+        await db.query("UPDATE messages SET reply_count = GREATEST(reply_count - 1, 0) WHERE id = $1", [m.parentId]);
+        await publish(app, m.conversationId, { type: "thread.updated", message: await find(m.parentId) });
+      }
       return message;
     },
   );

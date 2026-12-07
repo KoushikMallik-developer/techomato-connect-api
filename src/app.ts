@@ -10,6 +10,11 @@ import { userRoutes } from "./users/routes.js";
 import { conversationRoutes } from "./conversations/routes.js";
 import { messageRoutes } from "./messages/routes.js";
 import { liveRoutes } from "./live/socket.js";
+import { messageExtraRoutes } from "./messages/extras.js";
+import { groupRoutes } from "./groups/routes.js";
+import { searchRoutes } from "./search/routes.js";
+import { fileRoutes } from "./files/routes.js";
+import { huddleRoutes } from "./huddles/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -51,7 +56,7 @@ export async function buildApp(
   });
 
   await app.register(cookie);
-  await app.register(cors, { origin: config.webOrigin, credentials: true });
+  await app.register(cors, { origin: config.webOrigin, credentials: true, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] });
   // CSRF guard: every write must come from the web app.
   app.addHook("onRequest", async (req, reply) => {
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin !== config.webOrigin) {
@@ -60,6 +65,11 @@ export async function buildApp(
   });
   await app.register(conversationRoutes);
   await app.register(messageRoutes);
+  await app.register(messageExtraRoutes);
+  await app.register(groupRoutes);
+  await app.register(searchRoutes);
+  await app.register(fileRoutes);
+  await app.register(huddleRoutes);
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(liveRoutes);
