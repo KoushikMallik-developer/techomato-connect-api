@@ -11,7 +11,7 @@ const params = (...names: string[]) => ({
   properties: Object.fromEntries(names.map((n) => [n, n === "emoji" ? { type: "string" } : id])),
 });
 // One emoji (possibly a ZWJ sequence or with a skin tone): no letters, digits, spaces or markup.
-const EMOJI = /^[^\sA-Za-z0-9<>&"'`]{1,16}$/u;
+export const EMOJI = /^[^\sA-Za-z0-9<>&"'`]{1,16}$/u;
 const NOT_FOUND = { error: "Not found" };
 
 /** Threads, reactions, pins and saved messages: everything hanging off a message. */

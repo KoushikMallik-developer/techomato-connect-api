@@ -9,7 +9,11 @@ const lastActive = (id: number) => `presence:${id}`; // last-active ms
 const status = (id: number) => `presence-status:${id}`; // last published status, so instances announce a change once
 const conns = (id: number) => `presence-conns:${id}`; // instance ids holding a socket of the user, scored by expiry
 
+const manual = (id: number) => `away-manual:${id}`; // set while the person marked themselves away
+// shortcut: the flag lives in Redis (the users column is what /me shows); a Redis wipe ends manual away until set again.
+
 async function setStatus(app: FastifyInstance, userId: number, next: Status) {
+  if (next === "online" && (await app.redis.exists(manual(userId)))) next = "away";
   const prev =
     next === "offline"
       ? await app.redis.getdel(status(userId))
@@ -40,6 +44,14 @@ export async function leave(app: FastifyInstance, userId: number, instance: stri
   if ((await app.redis.zcard(conns(userId))) > 0) return;
   await app.redis.del(lastActive(userId));
   await setStatus(app, userId, "offline");
+}
+
+/** "Set yourself as away": reported as away while connected, until switched back. */
+export async function setManualAway(app: FastifyInstance, userId: number, on: boolean) {
+  if (on) await app.redis.set(manual(userId), "1");
+  else await app.redis.del(manual(userId));
+  // Only someone connected has a status to change; the next tick corrects an idle "away".
+  if (await app.redis.exists(status(userId))) await setStatus(app, userId, on ? "away" : "online");
 }
 
 /** Everyone currently online or away, for a newly connected socket. */

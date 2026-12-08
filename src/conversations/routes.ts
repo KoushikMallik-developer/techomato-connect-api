@@ -20,6 +20,7 @@ export type Conversation = {
   mentions: number;
   notify: "all" | "mentions" | "nothing";
   muted: boolean;
+  starred: boolean;
 };
 
 const select = `
@@ -36,7 +37,7 @@ const select = `
          AND m.id > CASE WHEN m.parent_id IS NULL OR m.also_in_channel THEN me.last_read_id
            ELSE coalesce((SELECT last_read_reply_id FROM thread_followers f WHERE f.message_id = m.parent_id AND f.user_id = $1), 0) END) AS mentions,
     coalesce(me.notify, CASE WHEN c.kind = 'dm' THEN 'all' ELSE 'mentions' END) AS notify,
-    coalesce(me.muted, false) AS muted
+    coalesce(me.muted, false) AS muted, coalesce(me.starred, false) AS starred
   FROM conversations c LEFT JOIN members me ON me.conversation_id = c.id AND me.user_id = $1`;
 
 const list = async (db: pg.Pool | pg.PoolClient, viewer: number, where: string) =>
@@ -47,7 +48,7 @@ export async function getConversation(db: pg.Pool | pg.PoolClient, viewer: numbe
 }
 
 /** Events go to every member, so they omit the actor's own read state. */
-const shared = ({ unread, lastReadId, mentions, notify, muted, ...rest }: Conversation) => rest;
+const shared = ({ unread, lastReadId, mentions, notify, muted, starred, ...rest }: Conversation) => rest;
 
 const NAME_RE = "^[a-z0-9_-]{1,80}$";
 const idParams = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };
@@ -75,7 +76,7 @@ export async function conversationRoutes(app: FastifyInstance) {
     return conversation;
   };
 
-  app.patch<{ Params: { id: number }; Body: { notify?: Conversation["notify"]; muted?: boolean } }>(
+  app.patch<{ Params: { id: number }; Body: { notify?: Conversation["notify"]; muted?: boolean; starred?: boolean } }>(
     "/conversations/:id/prefs",
     {
       preHandler: pre,
@@ -83,16 +84,18 @@ export async function conversationRoutes(app: FastifyInstance) {
         params: idParams,
         body: {
           type: "object", minProperties: 1, additionalProperties: false,
-          properties: { notify: { enum: ["all", "mentions", "nothing"] }, muted: { type: "boolean" } },
+          properties: { notify: { enum: ["all", "mentions", "nothing"] }, muted: { type: "boolean" }, starred: { type: "boolean" } },
         },
       },
     },
     async (req) => {
-      await db.query("UPDATE members SET notify = coalesce($3, notify), muted = coalesce($4, muted) WHERE conversation_id = $1 AND user_id = $2", [
-        req.params.id, req.user.id, req.body.notify ?? null, req.body.muted ?? null,
-      ]);
+      await db.query(
+        "UPDATE members SET notify = coalesce($3, notify), muted = coalesce($4, muted), starred = coalesce($5, starred) WHERE conversation_id = $1 AND user_id = $2",
+        [req.params.id, req.user.id, req.body.notify ?? null, req.body.muted ?? null, req.body.starred ?? null],
+      );
       const conversation = await getConversation(db, req.user.id, req.params.id);
-      await publish(app, null, { type: "prefs", to: [req.user.id], conversationId: conversation.id, notify: conversation.notify, muted: conversation.muted });
+      const { notify, muted, starred } = conversation;
+      await publish(app, null, { type: "prefs", to: [req.user.id], conversationId: conversation.id, notify, muted, starred });
       return conversation;
     },
   );

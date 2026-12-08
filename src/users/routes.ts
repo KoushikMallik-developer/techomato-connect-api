@@ -2,7 +2,11 @@ import type { FastifyInstance } from "fastify";
 import { requireUser } from "../auth/guard.js";
 import { userColumns, type User } from "../auth/sessions.js";
 import { publish } from "../live/publish.js";
+import { setManualAway } from "../live/presence.js";
+import { removeFromAllHuddles } from "../huddles/routes.js";
+import { EMOJI } from "../messages/extras.js";
 
+const time = { type: ["string", "null"], format: "date-time" };
 const profileSchema = {
   body: {
     type: "object",
@@ -11,9 +15,28 @@ const profileSchema = {
       displayName: { type: "string", maxLength: 80 },
       title: { type: "string", maxLength: 100 },
       statusText: { type: "string", maxLength: 100 },
+      statusEmoji: { type: ["string", "null"], maxLength: 16 },
+      statusExpiresAt: time,
+      awayManual: { type: "boolean" },
+      pausedUntil: time,
     },
   },
 };
+type Profile = {
+  displayName?: string; title?: string; statusText?: string; statusEmoji?: string | null;
+  statusExpiresAt?: string | null; awayManual?: boolean; pausedUntil?: string | null;
+};
+const COLUMNS: Record<keyof Profile, string> = {
+  displayName: "display_name", title: "title", statusText: "status_text", statusEmoji: "status_emoji",
+  statusExpiresAt: "status_expires_at", awayManual: "away_manual", pausedUntil: "paused_until",
+};
+
+/** Re-reads someone's profile, tells everyone, and returns it as /me does. */
+export async function profileChanged(app: FastifyInstance, me: { id: number; isAdmin: boolean }) {
+  const { rows } = await app.db.query<User>(`SELECT ${userColumns} FROM users u WHERE u.id = $1`, [me.id]);
+  await publish(app, null, { type: "user.updated", user: rows[0] });
+  return { ...rows[0], isAdmin: me.isAdmin };
+}
 
 export async function userRoutes(app: FastifyInstance) {
   const { db } = app;
@@ -23,22 +46,23 @@ export async function userRoutes(app: FastifyInstance) {
     return rows;
   });
 
-  app.patch<{ Body: { displayName?: string; title?: string; statusText?: string } }>(
+  app.patch<{ Body: Profile }>(
     "/me",
     { preHandler: requireUser, schema: profileSchema },
     async (req, reply) => {
-      // Length is checked after trim, so "  x…" padding cannot sneak past the schema's raw limit.
-      const b = req.body;
-      const name = b.displayName?.trim();
-      const title = b.title?.trim();
-      const status = b.statusText?.trim();
-      if (name !== undefined && !name) return reply.code(400).send({ error: "Name is required" });
-      await db.query(
-        `UPDATE users SET display_name = COALESCE($2, display_name), title = COALESCE($3, title), status_text = COALESCE($4, status_text) WHERE id = $1`,
-        [req.user.id, name ?? null, title ?? null, status ?? null],
-      );
-      const { rows } = await db.query<User>(`SELECT ${userColumns} FROM users u WHERE u.id = $1`, [req.user.id]);
-      return { ...rows[0], isAdmin: req.user.isAdmin };
+      // Only the fields sent change; an empty text or null clears one (the name excepted).
+      const b: Record<string, unknown> = { ...req.body };
+      for (const k of ["displayName", "title", "statusText", "statusEmoji"]) if (typeof b[k] === "string") b[k] = (b[k] as string).trim() || null;
+      if ("displayName" in b && !b.displayName) return reply.code(400).send({ error: "Name is required" });
+      if (typeof b.statusEmoji === "string" && !EMOJI.test(b.statusEmoji)) return reply.code(400).send({ error: "Pick one emoji for your status" });
+      const vals: unknown[] = [req.user.id];
+      const sets = (Object.keys(COLUMNS) as (keyof Profile)[]).filter((k) => k in b).map((k) => {
+        vals.push(b[k]);
+        return `${COLUMNS[k]} = $${vals.length}`;
+      });
+      if (sets.length) await db.query(`UPDATE users SET ${sets.join(", ")} WHERE id = $1`, vals);
+      if (typeof req.body.awayManual === "boolean") await setManualAway(app, req.user.id, req.body.awayManual);
+      return profileChanged(app, req.user);
     },
   );
 
@@ -56,6 +80,7 @@ export async function userRoutes(app: FastifyInstance) {
       if (action === "deactivate") {
         await db.query("DELETE FROM sessions WHERE user_id = $1", [id]);
         await publish(app, null, { type: "user.deactivated", userId: id });
+        await removeFromAllHuddles(app, id); // the call server keeps a joined person connected until removed
       }
       return rows[0];
     });

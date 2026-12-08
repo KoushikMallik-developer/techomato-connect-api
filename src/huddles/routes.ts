@@ -33,6 +33,11 @@ export async function removeFromHuddle(app: FastifyInstance, conversationId: num
   await rooms.removeParticipant(`conv-${conversationId}`, String(userId)).catch(() => {}); // not connected: nothing to cut
 }
 
+/** Takes someone out of every huddle, connected or not (they were deactivated). */
+export async function removeFromAllHuddles(app: FastifyInstance, userId: number) {
+  for (const id of await app.redis.smembers(ACTIVE)) await removeFromHuddle(app, Number(id), userId);
+}
+
 /** Drops people whose heartbeats stopped and tells the conversation. */
 export async function sweepHuddles(app: FastifyInstance) {
   for (const id of (await app.redis.smembers(ACTIVE)).map(Number)) {

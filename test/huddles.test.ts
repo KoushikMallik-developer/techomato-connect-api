@@ -96,6 +96,14 @@ test("leaving a channel takes you out of its huddle; tokens are short-lived", as
   expect((await call(ana, "GET", "/huddles")).json()).toEqual([]);
 });
 
+test("a deactivated person is taken out of the huddle they are in", async () => {
+  const { ana, ben, call, gen, events } = await setup();
+  await call(ana, "POST", `/conversations/${gen}/huddle/join`);
+  await call(ben, "POST", `/conversations/${gen}/huddle/join`);
+  expect((await call(ana, "POST", `/admin/users/${ben.user.id}/deactivate`)).statusCode).toBe(200);
+  expect(events("huddle.updated").at(-1)).toMatchObject({ conversationId: gen, userIds: [ana.user.id] });
+});
+
 test("two people joining at once are both announced", async () => {
   const { ana, ben, call, gen, events } = await setup();
   await Promise.all([call(ana, "POST", `/conversations/${gen}/huddle/join`), call(ben, "POST", `/conversations/${gen}/huddle/join`)]);

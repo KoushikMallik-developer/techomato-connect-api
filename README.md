@@ -28,7 +28,7 @@ API for Techomato Connect, the internal chat. Staff sign in with their company m
 
 ## Deploy on Techomato Cloud
 
-1. Create a managed PostgreSQL and a managed Redis. Copy their connection strings into `DATABASE_URL` and `REDIS_URL`.
+1. Create a managed PostgreSQL (version 13 or newer: the migrations use `gen_random_uuid()`) and a managed Redis. Copy their connection strings into `DATABASE_URL` and `REDIS_URL`.
 2. Create a new app: type **Node.js**, version **22** or **24**, from this repository.
 3. Start command: `node dist/server.js` (not `npm start`, so the app shuts down cleanly on deploys). The build (`npm run build`) runs by itself.
 4. Health check path: `/health`.

@@ -23,6 +23,10 @@ export type Config = {
   huddleTtlMs?: number;
   huddleMax?: number;
   huddleSweepMs?: number;
+  /** How often scheduled messages and reminders are checked; tests shorten it. Default 30 s. */
+  laterMs?: number;
+  /** Tests only, never read from the environment: lets link previews reach the local test server. */
+  previewAllowPrivate?: boolean;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {

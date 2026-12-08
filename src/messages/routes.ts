@@ -6,6 +6,9 @@ import { canRead, requireMember } from "../conversations/access.js";
 import { resolveMentions } from "../mentions.js";
 import { findMessage, inChannel, messageCols, type Message } from "./query.js";
 import { storage } from "../files/storage.js";
+import { getConversation } from "../conversations/routes.js";
+import { firstUrl, schedulePreview } from "./previews.js";
+import { laterRoutes } from "./later.js";
 
 export type { Message } from "./query.js";
 
@@ -18,6 +21,7 @@ const BAD_BODY = { error: "Message must be 1 to 10,000 characters" };
 const ARCHIVED = { error: "This channel is archived" };
 const validBody = (s: string, files = 0) => s.trim().length >= 1 || files > 0; // the schema caps the raw length at 10,000
 class BadFiles extends Error {}
+export type PostInput = { body: string; clientId: string; parentId?: number; alsoInChannel?: boolean; fileIds?: number[] };
 
 export async function messageRoutes(app: FastifyInstance) {
   const { db } = app;
@@ -41,6 +45,91 @@ export async function messageRoutes(app: FastifyInstance) {
       "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2 RETURNING last_read_id::int AS \"lastReadId\"",
       [conversationId, userId, upTo],
     );
+
+  /** Posts a message as `user` (also used by scheduled sends); returns the HTTP status and reply body. */
+  const postMessage = async (user: { id: number }, conversationId: number, input: PostInput): Promise<{ code: number; body: unknown }> => {
+    const body = input.body; // stored as typed; only the not-empty rule looks at the trimmed text
+    const fileIds = [...new Set(input.fileIds ?? [])];
+    if (!validBody(body, fileIds.length)) return { code: 400, body: BAD_BODY };
+    const parentId = input.parentId ?? null;
+    const alsoInChannel = parentId !== null && input.alsoInChannel === true;
+    if (await archived(conversationId)) return { code: 403, body: ARCHIVED };
+    let parentAuthor: number | null = null;
+    if (parentId !== null) {
+      const p = (await db.query<{ c: number; u: number; top: boolean; gone: boolean }>(
+        "SELECT conversation_id::int AS c, user_id::int AS u, parent_id IS NULL AS top, deleted_at IS NOT NULL AS gone FROM messages WHERE id = $1",
+        [parentId],
+      )).rows[0];
+      if (!p || p.c !== conversationId || !p.top || p.gone) return { code: 400, body: { error: "You can reply only to a message in this conversation" } };
+      parentAuthor = p.u;
+    }
+    const mentioned = await resolveMentions(app, db, conversationId, body, user.id);
+    // Insert and read marker commit together; the event goes out after commit.
+    const client = await db.connect();
+    let messageId: number, created: boolean, newlyMentioned: number[] = [];
+    try {
+      await client.query("BEGIN");
+      const ins = await client.query<{ id: number }>(
+        `INSERT INTO messages (conversation_id, user_id, body, client_id, parent_id, also_in_channel) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (conversation_id, user_id, client_id) DO NOTHING RETURNING id::int AS id`,
+        [conversationId, user.id, body, input.clientId, parentId, alsoInChannel],
+      );
+      created = ins.rowCount === 1;
+      messageId = created
+        ? ins.rows[0].id
+        : (await client.query(
+            "SELECT id::int AS id FROM messages WHERE conversation_id = $1 AND user_id = $2 AND client_id = $3",
+            [conversationId, user.id, input.clientId],
+          )).rows[0].id;
+      if (created && parentId !== null) {
+        await client.query("UPDATE messages SET reply_count = reply_count + 1, last_reply_at = now() WHERE id = $1", [parentId]);
+        await client.query(
+          "INSERT INTO thread_followers (message_id, user_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
+          [parentId, [...new Set([parentAuthor!, user.id, ...mentioned])]],
+        );
+        await client.query(
+          "UPDATE thread_followers SET last_read_reply_id = GREATEST(last_read_reply_id, $3) WHERE message_id = $1 AND user_id = $2",
+          [parentId, user.id, messageId],
+        );
+      }
+      if (created) newlyMentioned = await recordMentions(client, { id: messageId, conversationId }, mentioned);
+      if (created && fileIds.length) {
+        const { rowCount } = await client.query(
+          "UPDATE files SET message_id = $1 WHERE id = ANY($2::bigint[]) AND uploader_id = $3 AND conversation_id = $4 AND message_id IS NULL",
+          [messageId, fileIds, user.id, conversationId],
+        );
+        if (rowCount !== fileIds.length) throw new BadFiles();
+      }
+      // A replay repairs a half-finished first attempt too (GREATEST makes it idempotent).
+      if (parentId === null || alsoInChannel) {
+        await client.query(
+          "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2",
+          [conversationId, user.id, messageId],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (err instanceof BadFiles) return { code: 400, body: { error: "Attach only your own new uploads in this conversation" } };
+      throw err;
+    } finally {
+      client.release();
+    }
+    const url = created ? firstUrl(body) : null;
+    if (url) await db.query("UPDATE messages SET preview_url = $2 WHERE id = $1", [messageId, url]);
+    const message = await find(messageId);
+    // Replays publish again so a retry after a crash still delivers; clients dedupe by id.
+    await publish(app, conversationId, { type: "message.created", message });
+    if (url) schedulePreview(app, message);
+    if (created && parentId !== null) {
+      await publish(app, conversationId, { type: "thread.updated", message: await find(parentId) });
+      const { rows } = await db.query<{ id: number }>(
+        "SELECT user_id::int AS id FROM thread_followers WHERE message_id = $1 AND user_id <> $2 ORDER BY user_id", [parentId, user.id]);
+      if (rows.length) await publish(app, null, { type: "thread.reply", to: rows.map((r) => r.id), message });
+    }
+    await notifyMentioned(newlyMentioned, message);
+    return { code: created ? 201 : 200, body: message };
+  };
 
   app.get<{ Params: { id: number }; Querystring: { before?: number; after?: number; limit: number } }>(
     "/conversations/:id/messages",
@@ -80,85 +169,8 @@ export async function messageRoutes(app: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const body = req.body.body; // stored as typed; only the not-empty rule looks at the trimmed text
-      const fileIds = [...new Set(req.body.fileIds ?? [])];
-      if (!validBody(body, fileIds.length)) return reply.code(400).send(BAD_BODY);
-      const conversationId = req.params.id;
-      const parentId = req.body.parentId ?? null;
-      const alsoInChannel = parentId !== null && req.body.alsoInChannel === true;
-      if (await archived(conversationId)) return reply.code(403).send(ARCHIVED);
-      let parentAuthor: number | null = null;
-      if (parentId !== null) {
-        const p = (await db.query<{ c: number; u: number; top: boolean; gone: boolean }>(
-          "SELECT conversation_id::int AS c, user_id::int AS u, parent_id IS NULL AS top, deleted_at IS NOT NULL AS gone FROM messages WHERE id = $1",
-          [parentId],
-        )).rows[0];
-        if (!p || p.c !== conversationId || !p.top || p.gone) return reply.code(400).send({ error: "You can reply only to a message in this conversation" });
-        parentAuthor = p.u;
-      }
-      const mentioned = await resolveMentions(app, db, conversationId, body, req.user.id);
-      // Insert and read marker commit together; the event goes out after commit.
-      const client = await db.connect();
-      let messageId: number, created: boolean, newlyMentioned: number[] = [];
-      try {
-        await client.query("BEGIN");
-        const ins = await client.query<{ id: number }>(
-          `INSERT INTO messages (conversation_id, user_id, body, client_id, parent_id, also_in_channel) VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (conversation_id, user_id, client_id) DO NOTHING RETURNING id::int AS id`,
-          [conversationId, req.user.id, body, req.body.clientId, parentId, alsoInChannel],
-        );
-        created = ins.rowCount === 1;
-        messageId = created
-          ? ins.rows[0].id
-          : (await client.query(
-              "SELECT id::int AS id FROM messages WHERE conversation_id = $1 AND user_id = $2 AND client_id = $3",
-              [conversationId, req.user.id, req.body.clientId],
-            )).rows[0].id;
-        if (created && parentId !== null) {
-          await client.query("UPDATE messages SET reply_count = reply_count + 1, last_reply_at = now() WHERE id = $1", [parentId]);
-          await client.query(
-            "INSERT INTO thread_followers (message_id, user_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
-            [parentId, [...new Set([parentAuthor!, req.user.id, ...mentioned])]],
-          );
-          await client.query(
-            "UPDATE thread_followers SET last_read_reply_id = GREATEST(last_read_reply_id, $3) WHERE message_id = $1 AND user_id = $2",
-            [parentId, req.user.id, messageId],
-          );
-        }
-        if (created) newlyMentioned = await recordMentions(client, { id: messageId, conversationId }, mentioned);
-        if (created && fileIds.length) {
-          const { rowCount } = await client.query(
-            "UPDATE files SET message_id = $1 WHERE id = ANY($2::bigint[]) AND uploader_id = $3 AND conversation_id = $4 AND message_id IS NULL",
-            [messageId, fileIds, req.user.id, conversationId],
-          );
-          if (rowCount !== fileIds.length) throw new BadFiles();
-        }
-        // A replay repairs a half-finished first attempt too (GREATEST makes it idempotent).
-        if (parentId === null || alsoInChannel) {
-          await client.query(
-            "UPDATE members SET last_read_id = GREATEST(last_read_id, $3) WHERE conversation_id = $1 AND user_id = $2",
-            [conversationId, req.user.id, messageId],
-          );
-        }
-        await client.query("COMMIT");
-      } catch (err) {
-        await client.query("ROLLBACK").catch(() => {});
-        if (err instanceof BadFiles) return reply.code(400).send({ error: "Attach only your own new uploads in this conversation" });
-        throw err;
-      } finally {
-        client.release();
-      }
-      const message = await find(messageId);
-      // Replays publish again so a retry after a crash still delivers; clients dedupe by id.
-      await publish(app, conversationId, { type: "message.created", message });
-      if (created && parentId !== null) {
-        await publish(app, conversationId, { type: "thread.updated", message: await find(parentId) });
-        const { rows } = await db.query<{ id: number }>(
-          "SELECT user_id::int AS id FROM thread_followers WHERE message_id = $1 AND user_id <> $2 ORDER BY user_id", [parentId, req.user.id]);
-        if (rows.length) await publish(app, null, { type: "thread.reply", to: rows.map((r) => r.id), message });
-      }
-      await notifyMentioned(newlyMentioned, message);
-      return reply.code(created ? 201 : 200).send(message);
+      const r = await postMessage(req.user, req.params.id, req.body);
+      return reply.code(r.code).send(r.body);
     },
   );
 
@@ -182,11 +194,28 @@ export async function messageRoutes(app: FastifyInstance) {
       const body = req.body.body;
       if (!validBody(body)) return reply.code(400).send(BAD_BODY);
       if (await archived(m.conversationId)) return reply.code(403).send(ARCHIVED);
-      await db.query("UPDATE messages SET body = $2, edited_at = now() WHERE id = $1", [m.id, body]);
+      const url = firstUrl(body);
+      await db.query("UPDATE messages SET body = $2, edited_at = now(), preview_url = $3 WHERE id = $1", [m.id, body, url]);
       const message = await find(m.id);
       await publish(app, m.conversationId, { type: "message.updated", message });
+      if (url) schedulePreview(app, message);
       // Only people newly mentioned by the edit hear about it.
       await notifyMentioned(await recordMentions(db, m, await resolveMentions(app, db, m.conversationId, body, req.user.id)), message);
+      return message;
+    },
+  );
+
+  // ✕ on a link preview: the author removes it for everyone.
+  app.delete<{ Params: { id: number } }>(
+    "/messages/:id/preview",
+    { preHandler: requireUser, schema: { params: idParams } },
+    async (req, reply) => {
+      const m = await load(req.params.id, req.user.id, reply);
+      if (!m) return;
+      if (m.userId !== req.user.id) return reply.code(403).send({ error: "Only the author can remove the preview" });
+      await db.query("UPDATE messages SET preview_hidden = true WHERE id = $1", [m.id]);
+      const message = await find(m.id);
+      await publish(app, m.conversationId, { type: "message.updated", message });
       return message;
     },
   );
@@ -199,7 +228,6 @@ export async function messageRoutes(app: FastifyInstance) {
       if (!m) return;
       if (m.userId !== req.user.id && !req.user.isAdmin) return reply.code(403).send({ error: "Only the author or an admin can delete a message" });
       const { rowCount } = await db.query("UPDATE messages SET deleted_at = now(), body = '' WHERE id = $1 AND deleted_at IS NULL", [m.id]);
-      // The files go with the message: stored objects first, then their rows.
       // The files go with the message: rows first (so nothing serves them), then the stored objects.
       const gone = (await db.query<{ key: string }>("DELETE FROM files WHERE message_id = $1 RETURNING storage_key AS key", [m.id])).rows;
       if (gone.length && app.config.s3) await storage(app).del(gone.map((f) => f.key)).catch((err) => req.log.error({ err }, "file cleanup failed"));
@@ -229,6 +257,27 @@ export async function messageRoutes(app: FastifyInstance) {
       // Only the reader's own sessions need this: conversationId null plus userId lets Task 7 route it to them.
       await publish(app, null, { type: "read", conversationId: req.params.id, lastReadId, userId: req.user.id });
       return { conversationId: req.params.id, lastReadId };
+    },
+  );
+
+  await laterRoutes(app, postMessage);
+
+  // "Mark unread": the read marker moves back to just before this message (ids only grow, so id - 1 works).
+  app.post<{ Params: { id: number }; Body: { messageId: number } }>(
+    "/conversations/:id/unread",
+    {
+      preHandler: [requireUser, requireMember],
+      schema: { params: idParams, body: { type: "object", required: ["messageId"], additionalProperties: false, properties: { messageId: id } } },
+    },
+    async (req, reply) => {
+      const conversationId = req.params.id;
+      const { rowCount } = await db.query(`SELECT 1 FROM messages m WHERE m.id = $1 AND m.conversation_id = $2 AND ${inChannel}`, [req.body.messageId, conversationId]);
+      if (!rowCount) return reply.code(404).send({ error: "Not found" });
+      const lastReadId = req.body.messageId - 1;
+      await db.query("UPDATE members SET last_read_id = $3 WHERE conversation_id = $1 AND user_id = $2", [conversationId, req.user.id, lastReadId]);
+      const conversation = await getConversation(db, req.user.id, conversationId);
+      await publish(app, null, { type: "read", conversationId, lastReadId, userId: req.user.id, unread: conversation.unread, mentions: conversation.mentions });
+      return conversation;
     },
   );
 }

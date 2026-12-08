@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { DeleteObjectsCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { Readable } from "node:stream";
@@ -35,6 +35,15 @@ export function storage(app: FastifyInstance): Storage {
   cache.set(app, s);
   return s;
 }
+
+/** Headers for sending a stored object: its type as given, never sniffed or run as a page, only for our own site. */
+export const storedHeaders = (reply: FastifyReply, type: string, cache: string) =>
+  reply
+    .header("Content-Type", type)
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Content-Security-Policy", "sandbox")
+    .header("Cross-Origin-Resource-Policy", "same-site")
+    .header("Cache-Control", cache);
 
 /** Removes uploads never attached to a message within a day. Returns how many were removed. */
 export async function cleanupOrphans(app: FastifyInstance): Promise<number> {
