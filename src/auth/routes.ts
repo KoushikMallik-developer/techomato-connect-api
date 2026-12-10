@@ -3,6 +3,7 @@ import { checkMailPassword } from "./imap.js";
 import { attemptSucceeded, releaseAttempt, reserveAttempt } from "./limits.js";
 import { createSession, hashToken, userColumns, type User } from "./sessions.js";
 import { COOKIE, cookieOptions, requireUser } from "./guard.js";
+import { publish } from "../live/publish.js";
 
 const WRONG = { error: "Wrong email or password" };
 
@@ -50,12 +51,14 @@ export async function authRoutes(app: FastifyInstance) {
     );
     const user = rows[0];
     if (user.deactivatedAt) return reply.code(403).send({ error: "Your Connect account is deactivated" });
-    await db.query(
+    const joined = await db.query<{ id: number }>(
       `INSERT INTO members (conversation_id, user_id)
        SELECT id, $1 FROM conversations WHERE kind = 'channel' AND name = 'general'
-       ON CONFLICT DO NOTHING`,
+       ON CONFLICT DO NOTHING RETURNING conversation_id::int AS id`,
       [user.id],
     );
+    // A first sign-in joins #general: tell everyone there, as any other join does, so member lists stay current.
+    for (const { id } of joined.rows) await publish(app, id, { type: "member.joined", conversationId: id, userId: user.id });
     const token = await createSession(db, user.id, req.headers["user-agent"]);
     reply.setCookie(COOKIE, token, cookieOptions(config.cookieDomain));
     return { user };

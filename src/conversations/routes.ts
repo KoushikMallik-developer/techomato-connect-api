@@ -21,6 +21,7 @@ export type Conversation = {
   notify: "all" | "mentions" | "nothing";
   muted: boolean;
   starred: boolean;
+  sectionId: number | null; // the person's own sidebar section
 };
 
 const select = `
@@ -37,7 +38,7 @@ const select = `
          AND m.id > CASE WHEN m.parent_id IS NULL OR m.also_in_channel THEN me.last_read_id
            ELSE coalesce((SELECT last_read_reply_id FROM thread_followers f WHERE f.message_id = m.parent_id AND f.user_id = $1), 0) END) AS mentions,
     coalesce(me.notify, CASE WHEN c.kind = 'dm' THEN 'all' ELSE 'mentions' END) AS notify,
-    coalesce(me.muted, false) AS muted, coalesce(me.starred, false) AS starred
+    coalesce(me.muted, false) AS muted, coalesce(me.starred, false) AS starred, me.section_id::int AS "sectionId"
   FROM conversations c LEFT JOIN members me ON me.conversation_id = c.id AND me.user_id = $1`;
 
 const list = async (db: pg.Pool | pg.PoolClient, viewer: number, where: string) =>
@@ -48,7 +49,7 @@ export async function getConversation(db: pg.Pool | pg.PoolClient, viewer: numbe
 }
 
 /** Events go to every member, so they omit the actor's own read state. */
-const shared = ({ unread, lastReadId, mentions, notify, muted, starred, ...rest }: Conversation) => rest;
+const shared = ({ unread, lastReadId, mentions, notify, muted, starred, sectionId, ...rest }: Conversation) => rest;
 
 const NAME_RE = "^[a-z0-9_-]{1,80}$";
 const idParams = { type: "object", properties: { id: { type: "integer", minimum: 1 } }, required: ["id"] };

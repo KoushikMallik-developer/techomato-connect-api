@@ -36,10 +36,13 @@ test("login sets a secure cookie and creates the user in #general", async () => 
     "SELECT u.email FROM members m JOIN users u ON u.id = m.user_id JOIN conversations c ON c.id = m.conversation_id WHERE c.name = 'general'",
   );
   expect(rows.map((r) => r.email)).toContain("ana@techomato.com");
+  const joins = () => app.publishedEvents.filter((e) => e.event.type === "member.joined" && e.event.userId === r.json().user.id);
+  expect(joins()).toHaveLength(1); // the people already in #general hear about the newcomer
 
-  // a second login reuses the user
+  // a second login reuses the user, and joins nothing
   await login(app, "ana@techomato.com", "right-pass");
   expect((await app.db.query("SELECT count(*)::int AS n FROM users")).rows[0].n).toBe(1);
+  expect(joins()).toHaveLength(1);
 });
 
 test("display name is built from the local part; non-admins are not admins", async () => {
