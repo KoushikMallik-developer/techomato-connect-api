@@ -190,7 +190,7 @@ export async function messageRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const m = await load(req.params.id, req.user.id, reply);
       if (!m) return;
-      if (m.userId !== req.user.id) return reply.code(403).send({ error: "Only the author can edit a message" });
+      if (m.userId !== req.user.id || m.kind !== "message") return reply.code(403).send({ error: "Only the author can edit a message" });
       const body = req.body.body;
       if (!validBody(body)) return reply.code(400).send(BAD_BODY);
       if (await archived(m.conversationId)) return reply.code(403).send(ARCHIVED);

@@ -44,7 +44,7 @@ export async function searchRoutes(app: FastifyInstance) {
         `SELECT ${messageCols} FROM messages m
          JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN members me ON me.conversation_id = c.id AND me.user_id = $1
-         WHERE m.deleted_at IS NULL
+         WHERE m.deleted_at IS NULL AND m.kind = 'message'
            AND (me.user_id IS NOT NULL OR (c.kind = 'channel' AND NOT c.is_private))
            -- two index-friendly lookups instead of one OR, which would scan every message
            AND ($2::text IS NULL OR m.id IN (

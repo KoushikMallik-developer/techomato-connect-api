@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { TokenVerifier } from "livekit-server-sdk";
 import { makeApp, signIn } from "./helpers.js";
-import { sweepHuddles } from "../src/huddles/routes.js";
+import { ended, lasted, sweepHuddles } from "../src/huddles/routes.js";
 
 type Who = { cookie: string; user: { id: number } };
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -109,4 +109,48 @@ test("two people joining at once are both announced", async () => {
   await Promise.all([call(ana, "POST", `/conversations/${gen}/huddle/join`), call(ben, "POST", `/conversations/${gen}/huddle/join`)]);
   const last = events("huddle.updated").at(-1);
   expect(last.userIds).toEqual([ana.user.id, ben.user.id]);
+});
+
+test("the chat says when a huddle started and how long it ran", async () => {
+  const { app, ana, ben, call, gen, events } = await setup();
+  const lines = async () => (await app.db.query("SELECT kind, body, user_id::int AS uid FROM messages WHERE conversation_id = $1 AND kind <> 'message' ORDER BY id", [gen])).rows;
+  await call(ana, "POST", `/conversations/${gen}/huddle/join`);
+  await call(ben, "POST", `/conversations/${gen}/huddle/join`); // not the first: no second line
+  await call(ana, "POST", `/conversations/${gen}/huddle/heartbeat`);
+  expect(await lines()).toEqual([{ kind: "huddle_started", body: "Ana started a huddle", uid: ana.user.id }]);
+  expect(events("message.created").at(-1).message).toMatchObject({ kind: "huddle_started", conversationId: gen });
+  await call(ana, "POST", `/conversations/${gen}/huddle/leave`);
+  expect(await lines()).toHaveLength(1); // ben is still in
+  await call(ben, "POST", `/conversations/${gen}/huddle/leave`);
+  expect(await lines()).toEqual([
+    { kind: "huddle_started", body: "Ana started a huddle", uid: ana.user.id },
+    { kind: "huddle_ended", body: "Huddle ended · lasted less than a minute", uid: ana.user.id },
+  ]);
+  await call(ben, "POST", `/conversations/${gen}/huddle/leave`); // nothing left to end
+  expect(await lines()).toHaveLength(2);
+});
+
+test("a huddle that times out ends with a line too, and a person cannot edit a huddle line", async () => {
+  const { app, ana, call, gen } = await setup();
+  await call(ana, "POST", `/conversations/${gen}/huddle/join`);
+  await pause(400);
+  await sweepHuddles(app);
+  const rows = (await app.db.query("SELECT id::int, kind FROM messages WHERE conversation_id = $1 AND kind <> 'message' ORDER BY id", [gen])).rows;
+  expect(rows.map((r) => r.kind)).toEqual(["huddle_started", "huddle_ended"]);
+  const edit = await app.inject({ method: "PATCH", url: `/messages/${rows[0].id}`, headers: { origin: app.config.webOrigin, cookie: ana.cookie }, payload: { body: "x" } });
+  expect(edit.statusCode).toBe(403);
+});
+
+test("a huddle someone is still in does not end, and huddle lines stay out of search", async () => {
+  const { app, ana, call, gen } = await setup();
+  await call(ana, "POST", `/conversations/${gen}/huddle/join`);
+  await ended(app, gen); // as if another request saw the room empty a moment too early
+  const kinds = async () => (await app.db.query("SELECT kind FROM messages WHERE conversation_id = $1 AND kind <> 'message'", [gen])).rows.map((r) => r.kind);
+  expect(await kinds()).toEqual(["huddle_started"]);
+  expect((await call(ana, "GET", "/search?q=huddle")).json()).toEqual({ messages: [] }); // the line says "started a huddle"
+});
+
+test("lasted() reads like a person would say it", () => {
+  expect([0, 59_999, 60_000, 12 * 60_000, 60 * 60_000, 65 * 60_000, 125 * 60_000].map(lasted))
+    .toEqual(["less than a minute", "less than a minute", "1 min", "12 min", "1 h", "1 h 5 min", "2 h 5 min"]);
 });

@@ -6,6 +6,7 @@ export type Message = {
   conversationId: number;
   userId: number;
   body: string;
+  kind: string; // "message", or "huddle_started" / "huddle_ended": lines the server writes
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -22,7 +23,7 @@ export type Message = {
 
 /** Columns of a message as the API returns it; the table must be aliased `m`. */
 export const messageCols = `m.id::int AS id, m.conversation_id::int AS "conversationId", m.user_id::int AS "userId",
-  CASE WHEN m.deleted_at IS NULL THEN m.body ELSE '' END AS body, m.created_at AS "createdAt",
+  CASE WHEN m.deleted_at IS NULL THEN m.body ELSE '' END AS body, m.kind, m.created_at AS "createdAt",
   m.edited_at AS "editedAt", m.deleted_at AS "deletedAt", m.client_id AS "clientId",
   m.parent_id::int AS "parentId", m.reply_count AS "replyCount", m.last_reply_at AS "lastReplyAt",
   m.also_in_channel AS "alsoInChannel",
