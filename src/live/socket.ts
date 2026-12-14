@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import websocket from "@fastify/websocket";
 import type { WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
-import { COOKIE } from "../auth/guard.js";
+import { isApp, sessionToken } from "../auth/guard.js";
 import { hashToken, userForToken } from "../auth/sessions.js";
 import { subscribe } from "./bus.js";
 import { publish, type LiveEvent } from "./publish.js";
@@ -113,8 +113,8 @@ export async function liveRoutes(app: FastifyInstance) {
       // A bad Origin is refused at the upgrade; a missing session is accepted and then closed with 4401,
       // because browsers report a refused upgrade only as 1006 and would retry forever.
       preValidation: async (req, reply) => {
-        if (req.headers.origin !== app.config.webOrigin) return reply.code(403).send({ error: "Forbidden" });
-        const token = req.cookies[COOKIE];
+        if (req.headers.origin !== app.config.webOrigin && !isApp(req)) return reply.code(403).send({ error: "Forbidden" });
+        const token = sessionToken(req);
         const user = token ? await userForToken(app.db, token) : null;
         if (user) req.user = { ...user, isAdmin: app.config.adminEmails.has(user.email) };
       },
@@ -122,7 +122,7 @@ export async function liveRoutes(app: FastifyInstance) {
     (ws, req) => {
       if (!req.user) return ws.close(SIGNED_OUT, "Signed out");
       const userId = req.user.id;
-      sessions.set(ws, hashToken(req.cookies[COOKIE]!));
+      sessions.set(ws, hashToken(sessionToken(req)!));
       alive.add(ws);
       ws.on("pong", () => alive.add(ws));
 

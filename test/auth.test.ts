@@ -271,3 +271,20 @@ test("ipBucket: IPv4 as is, IPv4-mapped unwrapped, other IPv6 by /64", () => {
   expect(ipBucket("::1")).toBe("0:0:0:0::/64");
   expect(ipBucket("2001:DB8:1:3::1")).not.toBe(ipBucket("2001:db8:1:2::1"));
 });
+
+test("an app signs in with X-Client and gets a token instead of a cookie, then uses it as a bearer", async () => {
+  const app = await makeApp();
+  const r = await app.inject({ method: "POST", url: "/auth/login", headers: { "x-client": "app" }, payload: { email: "ana@techomato.com", password: "right-pass" } });
+  expect(r.statusCode).toBe(200); // no Origin header: the web-origin check is for browsers
+  expect(r.headers["set-cookie"]).toBeUndefined();
+  const { token } = r.json();
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  const auth = { authorization: `Bearer ${token}`, "x-client": "app" };
+  expect((await app.inject({ method: "GET", url: "/me", headers: auth })).json()).toMatchObject({ email: "ana@techomato.com" });
+  expect((await app.inject({ method: "GET", url: "/me", headers: { authorization: "Bearer nope" } })).statusCode).toBe(401);
+  // without X-Client a write still needs the web origin, so a browser page cannot ride a token
+  expect((await app.inject({ method: "POST", url: "/auth/logout", headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(403);
+  expect((await app.inject({ method: "POST", url: "/auth/logout", headers: auth })).statusCode).toBe(204);
+  expect((await app.inject({ method: "GET", url: "/me", headers: auth })).statusCode).toBe(401);
+});

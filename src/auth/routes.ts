@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { checkMailPassword } from "./imap.js";
 import { attemptSucceeded, releaseAttempt, reserveAttempt } from "./limits.js";
 import { createSession, hashToken, userColumns, type User } from "./sessions.js";
-import { COOKIE, cookieOptions, requireUser } from "./guard.js";
+import { COOKIE, cookieOptions, isApp, requireUser, sessionToken } from "./guard.js";
 import { publish } from "../live/publish.js";
 
 const WRONG = { error: "Wrong email or password" };
@@ -60,12 +60,13 @@ export async function authRoutes(app: FastifyInstance) {
     // A first sign-in joins #general: tell everyone there, as any other join does, so member lists stay current.
     for (const { id } of joined.rows) await publish(app, id, { type: "member.joined", conversationId: id, userId: user.id });
     const token = await createSession(db, user.id, req.headers["user-agent"]);
+    if (isApp(req)) return { user, token }; // an app keeps the token itself; no cookie
     reply.setCookie(COOKIE, token, cookieOptions(config.cookieDomain));
     return { user };
   });
 
   app.post("/auth/logout", async (req, reply) => {
-    const token = req.cookies[COOKIE];
+    const token = sessionToken(req);
     if (token) await db.query("DELETE FROM sessions WHERE token_hash = $1", [hashToken(token)]);
     const { maxAge, ...opts } = cookieOptions(config.cookieDomain);
     return reply.clearCookie(COOKIE, opts).code(204).send();

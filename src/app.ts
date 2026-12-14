@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
+import { isApp } from "./auth/guard.js";
 import pg from "pg";
 import { Redis } from "ioredis";
 import type { Config } from "./config.js";
@@ -61,7 +62,7 @@ export async function buildApp(
   await app.register(cors, { origin: config.webOrigin, credentials: true, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] });
   // CSRF guard: every write must come from the web app.
   app.addHook("onRequest", async (req, reply) => {
-    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin !== config.webOrigin) {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && req.headers.origin !== config.webOrigin && !isApp(req)) {
       return reply.code(403).send({ error: "Forbidden" });
     }
   });
