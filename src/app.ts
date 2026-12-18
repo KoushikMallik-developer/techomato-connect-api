@@ -18,6 +18,7 @@ import { fileRoutes } from "./files/routes.js";
 import { huddleRoutes } from "./huddles/routes.js";
 import { previewRoutes } from "./messages/previews.js";
 import { organizeRoutes } from "./conversations/organize.js";
+import { pushRoutes } from "./push/routes.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -75,6 +76,7 @@ export async function buildApp(
   await app.register(huddleRoutes);
   await app.register(previewRoutes);
   await app.register(organizeRoutes);
+  await app.register(pushRoutes);
   await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(liveRoutes);

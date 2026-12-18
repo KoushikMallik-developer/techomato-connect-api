@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { push } from "../push/notify.js";
 
 export type LiveEvent = { type: string; [key: string]: unknown };
 
@@ -15,4 +16,5 @@ export async function publish(app: FastifyInstance, conversationId: number | nul
   // A record for tests only: in a long-running server it would grow without bound.
   if (process.env.VITEST) app.publishedEvents.push({ conversationId, event });
   await app.redis.publish(CHANNEL, JSON.stringify({ conversationId, event }));
+  push(app, event); // phones with the app closed hear the same events, filtered by their settings
 }

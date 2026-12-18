@@ -1,4 +1,5 @@
 import type tls from "node:tls";
+import type { Fcm } from "./push/fcm.js";
 
 export type Config = {
   port: number;
@@ -19,6 +20,8 @@ export type Config = {
   maxFileBytes?: number;
   /** LiveKit for huddles and calls; without it, huddles are off. */
   livekit?: { url: string; apiKey: string; apiSecret: string };
+  /** Firebase push to phones; without it, the Android app is not notified while closed. */
+  fcm?: Fcm;
   /** Huddle presence expiry, size cap and sweep interval; tests shorten them. Defaults 30 s, 50, 5 s. */
   huddleTtlMs?: number;
   huddleMax?: number;
@@ -28,6 +31,19 @@ export type Config = {
   /** Tests only, never read from the environment: lets link previews reach the local test server. */
   previewAllowPrivate?: boolean;
 };
+
+/** FCM_SERVICE_ACCOUNT_BASE64: the Firebase service-account key (its JSON file), base64-encoded. A wrong value stops the start, rather than silently sending nothing. */
+function loadFcm(value: string | undefined): Fcm | undefined {
+  if (!value) return undefined;
+  let j: { project_id?: string; client_email?: string; private_key?: string } | null = null;
+  try {
+    j = JSON.parse(Buffer.from(value, "base64").toString("utf8"));
+  } catch {
+    // the parser's own message would quote part of the key into the log
+  }
+  if (!j?.project_id || !j.client_email || !j.private_key) throw new Error("FCM_SERVICE_ACCOUNT_BASE64 is not a base64-encoded Firebase service-account key");
+  return { projectId: j.project_id, clientEmail: j.client_email, privateKey: j.private_key };
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const required = ["DATABASE_URL", "REDIS_URL", "WEB_ORIGIN", "MAIL_IMAP_HOST"];
@@ -54,5 +70,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     livekit: env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET
       ? { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET }
       : undefined,
+    fcm: loadFcm(env.FCM_SERVICE_ACCOUNT_BASE64),
   };
 }

@@ -23,6 +23,7 @@ API for Techomato Connect, the internal chat. Staff sign in with their company m
 | `LIVEKIT_URL` | LiveKit's address as browsers reach it, for huddles. Without the three `LIVEKIT_*` values, huddles are off | `wss://livekit.techomato.com` |
 | `LIVEKIT_API_KEY` | Key name; the catalog app uses `techomato` | `techomato` |
 | `LIVEKIT_API_SECRET` | The LiveKit app's secret | |
+| `FCM_SERVICE_ACCOUNT_BASE64` | The Firebase service-account key (its JSON file), base64-encoded, for push notifications to the Android app. Without it the app is not notified while closed. Treat it like a password | `ewogICJ0eXBlIjog…` |
 
 `.env.example` lists them all. The database tables are created automatically on start.
 
