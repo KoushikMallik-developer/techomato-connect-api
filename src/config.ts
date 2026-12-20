@@ -16,7 +16,7 @@ export type Config = {
   pingMs?: number;
   /** S3-compatible file storage; without it, file sharing is off. */
   s3?: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
-  /** Largest upload; tests lower it. Default 100 MB. */
+  /** Largest upload; tests lower it. Default 50 MB. */
   maxFileBytes?: number;
   /** LiveKit for huddles and calls; without it, huddles are off. */
   livekit?: { url: string; apiKey: string; apiSecret: string };

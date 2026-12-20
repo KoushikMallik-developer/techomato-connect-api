@@ -33,7 +33,7 @@ export const imageType = (b: Buffer): "png" | "jpeg" | "webp" | null =>
 
 export async function fileRoutes(app: FastifyInstance) {
   const { db, config } = app;
-  const max = config.maxFileBytes ?? 100 * 1024 * 1024;
+  const max = config.maxFileBytes ?? 50 * 1024 * 1024;
   await app.register(multipart, { limits: { fileSize: max, files: 1, fields: 0, parts: 1 } });
   if (config.s3) startCleanup(app);
   const off = (reply: FastifyReply) => reply.code(503).send(OFF);

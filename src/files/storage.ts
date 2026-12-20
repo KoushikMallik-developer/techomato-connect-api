@@ -20,7 +20,7 @@ export function storage(app: FastifyInstance): Storage {
   const client = new S3Client({ endpoint, region, forcePathStyle: true, credentials: { accessKeyId, secretAccessKey } });
   const s: Storage = {
     client,
-    // Streams in 5 MB parts, so a 100 MB upload never sits in memory whole.
+    // Streams in 5 MB parts, so a 50 MB upload never sits in memory whole.
     put: async (key, body, mime) => {
       await new Upload({ client, params: { Bucket: bucket, Key: key, Body: body, ContentType: mime } }).done();
     },

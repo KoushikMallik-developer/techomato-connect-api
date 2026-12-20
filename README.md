@@ -54,6 +54,11 @@ npm test
 
 The compose file starts Postgres (54320), Redis (56379), a test mail server (3993), Garage object storage (53900) and a LiveKit dev server (7880–7882). The tests prepare Garage's bucket and key themselves (`test/garage-init.sh`).
 
+## Retention and uploads
+
+- Messages and their files are deleted 30 days after they were sent, checked hourly. Kept, pinned and saved messages stay, as do ones with a reminder still to come (and the thread a kept reply belongs to). Deletion is permanent, and applies to old messages as soon as this version first runs.
+- Files can be any type, up to 50 MB each. A proxy in front of the API must accept request bodies a little larger than that.
+
 ## Native apps
 
 An app that is not a browser signs in with the header `X-Client: app`. `POST /auth/login` then returns `{ user, token }` and sets no cookie. The app sends `Authorization: Bearer <token>` (and `X-Client: app`) on every request and on the `/ws` upgrade, and sign-out is `POST /auth/logout` the same way. The header replaces the `Origin` check: a browser cannot add it to a cross-origin request without a CORS preflight, which this API refuses.

@@ -118,6 +118,8 @@ test("presence: ana goes online when her socket opens and offline after it close
   anaSock.ws.close();
   await until(() => anaPresence().length === 2);
   expect(anaPresence()).toEqual(["online", "offline"]);
+  // "Last seen" reads this; it is written before the offline event goes out
+  expect((await a.db.query("SELECT last_seen_at FROM users WHERE id = $1", [ana.user.id])).rows[0].last_seen_at).not.toBeNull();
 });
 
 test("read goes only to the reader's own sockets, without userId", async () => {

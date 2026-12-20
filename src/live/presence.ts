@@ -3,7 +3,7 @@ import { publish } from "./publish.js";
 
 export type Status = "online" | "away" | "offline";
 
-export const AWAY_MS = 10 * 60_000;
+export const AWAY_MS = 5 * 60_000;
 const TTL = 30_000;
 const lastActive = (id: number) => `presence:${id}`; // last-active ms
 const status = (id: number) => `presence-status:${id}`; // last published status, so instances announce a change once
@@ -12,14 +12,17 @@ const conns = (id: number) => `presence-conns:${id}`; // instance ids holding a 
 const manual = (id: number) => `away-manual:${id}`; // set while the person marked themselves away
 // shortcut: the flag lives in Redis (the users column is what /me shows); a Redis wipe ends manual away until set again.
 
-async function setStatus(app: FastifyInstance, userId: number, next: Status) {
+async function setStatus(app: FastifyInstance, userId: number, next: Status, lastSeenAt?: string) {
   if (next === "online" && (await app.redis.exists(manual(userId)))) next = "away";
   const prev =
     next === "offline"
       ? await app.redis.getdel(status(userId))
       : await app.redis.set(status(userId), next, "PX", 2 * TTL, "GET");
-  if ((prev ?? "offline") !== next) await publish(app, null, { type: "presence", userId, status: next });
+  if ((prev ?? "offline") !== next) await publish(app, null, { type: "presence", userId, status: next, ...(lastSeenAt && { lastSeenAt }) });
 }
+
+const seen = (app: FastifyInstance, userId: number, at: number) =>
+  app.db.query("UPDATE users SET last_seen_at = to_timestamp($2 / 1000.0) WHERE id = $1", [userId, at]);
 
 /** The user did something (opened a socket or sent `active`). */
 export async function markActive(app: FastifyInstance, userId: number, instance: string) {
@@ -34,6 +37,7 @@ export async function refresh(app: FastifyInstance, userId: number, instance: st
   await app.redis.pexpire(conns(userId), TTL);
   const at = Math.max(Number(await app.redis.get(lastActive(userId))) || 0, activeAt);
   await app.redis.set(lastActive(userId), at, "PX", TTL);
+  await seen(app, userId, at); // also covers a crash or restart, where `leave` never runs
   await setStatus(app, userId, Date.now() - at > AWAY_MS ? "away" : "online");
 }
 
@@ -42,8 +46,10 @@ export async function leave(app: FastifyInstance, userId: number, instance: stri
   await app.redis.zrem(conns(userId), instance);
   await app.redis.zremrangebyscore(conns(userId), "-inf", Date.now());
   if ((await app.redis.zcard(conns(userId))) > 0) return;
-  await app.redis.del(lastActive(userId));
-  await setStatus(app, userId, "offline");
+  // the last sign of life, not the moment the socket dropped: a PC shut down after a night idle left last evening
+  const at = Number(await app.redis.getdel(lastActive(userId))) || Date.now();
+  await seen(app, userId, at);
+  await setStatus(app, userId, "offline", new Date(at).toISOString());
 }
 
 /** "Set yourself as away": reported as away while connected, until switched back. */

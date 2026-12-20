@@ -10,6 +10,7 @@ export type Message = {
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
+  kept: boolean; // marked Keep: not removed after 30 days
   clientId: string | null;
   parentId: number | null;
   replyCount: number;
@@ -26,7 +27,7 @@ export const messageCols = `m.id::int AS id, m.conversation_id::int AS "conversa
   CASE WHEN m.deleted_at IS NULL THEN m.body ELSE '' END AS body, m.kind, m.created_at AS "createdAt",
   m.edited_at AS "editedAt", m.deleted_at AS "deletedAt", m.client_id AS "clientId",
   m.parent_id::int AS "parentId", m.reply_count AS "replyCount", m.last_reply_at AS "lastReplyAt",
-  m.also_in_channel AS "alsoInChannel",
+  m.also_in_channel AS "alsoInChannel", m.kept_at IS NOT NULL AS kept,
   (SELECT coalesce(array_agg(u.user_id ORDER BY u.first), '{}') FROM (
      SELECT r.user_id::int AS user_id, min(r.id) AS first FROM messages r
      WHERE r.parent_id = m.id AND r.deleted_at IS NULL GROUP BY r.user_id ORDER BY min(r.id) LIMIT 5) u) AS "replyUserIds",

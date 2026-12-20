@@ -22,7 +22,7 @@ export const userColumns = `u.id::int AS id, u.email, u.display_name AS "display
   CASE WHEN u.status_expires_at IS NULL OR u.status_expires_at > now() THEN u.status_emoji END AS "statusEmoji",
   CASE WHEN u.status_expires_at > now() THEN u.status_expires_at END AS "statusExpiresAt",
   substring(u.avatar_key from '[^/]+$') AS avatar, u.away_manual AS "awayManual",
-  CASE WHEN u.paused_until > now() THEN u.paused_until END AS "pausedUntil", u.deactivated_at AS "deactivatedAt"`;
+  CASE WHEN u.paused_until > now() THEN u.paused_until END AS "pausedUntil", u.deactivated_at AS "deactivatedAt", u.last_seen_at AS "lastSeenAt"`;
 
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 

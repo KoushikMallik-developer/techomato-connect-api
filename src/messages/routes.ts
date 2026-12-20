@@ -9,6 +9,7 @@ import { storage } from "../files/storage.js";
 import { getConversation } from "../conversations/routes.js";
 import { firstUrl, schedulePreview } from "./previews.js";
 import { laterRoutes } from "./later.js";
+import { startRetention } from "./retention.js";
 
 export type { Message } from "./query.js";
 
@@ -220,6 +221,21 @@ export async function messageRoutes(app: FastifyInstance) {
     },
   );
 
+  // "Keep": anyone in the conversation can mark a message so the 30-day removal passes it by, or take the mark off.
+  for (const [method, value] of [["PUT", "coalesce(kept_at, now())"], ["DELETE", "NULL"]] as const) {
+    app.route<{ Params: { id: number } }>({
+      method, url: "/messages/:id/keep", preHandler: requireUser, schema: { params: idParams },
+      handler: async (req, reply) => {
+        const m = await load(req.params.id, req.user.id, reply);
+        if (!m) return;
+        await db.query(`UPDATE messages SET kept_at = ${value} WHERE id = $1`, [m.id]);
+        const message = await find(m.id);
+        await publish(app, m.conversationId, { type: "message.updated", message });
+        return message;
+      },
+    });
+  }
+
   app.delete<{ Params: { id: number } }>(
     "/messages/:id",
     { preHandler: requireUser, schema: { params: idParams } },
@@ -261,6 +277,7 @@ export async function messageRoutes(app: FastifyInstance) {
   );
 
   await laterRoutes(app, postMessage);
+  startRetention(app);
 
   // "Mark unread": the read marker moves back to just before this message (ids only grow, so id - 1 works).
   app.post<{ Params: { id: number }; Body: { messageId: number } }>(

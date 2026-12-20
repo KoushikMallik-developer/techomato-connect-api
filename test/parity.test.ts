@@ -1,3 +1,4 @@
+import { leave, markActive, refresh } from "../src/live/presence.js";
 import { afterAll, expect, test } from "vitest";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -48,6 +49,28 @@ test("status with emoji and clear-after; an expired status is not shown; everyon
   const paused = new Date(Date.now() + 1800_000).toISOString();
   expect((await call(ana, "PATCH", "/me", { pausedUntil: paused })).json().pausedUntil).toBeTruthy();
   expect((await call(ana, "PATCH", "/me", { pausedUntil: null })).json().pausedUntil).toBeNull();
+});
+
+test("away after 5 quiet minutes, active again at the next sign of life", async () => {
+  const { app, ben } = await setup();
+  const id = ben.user.id;
+  const last = () => app.publishedEvents.filter((e) => e.event.type === "presence" && e.event.userId === id).at(-1)?.event.status;
+  const quietFor = async (minutes: number) => {
+    await app.redis.set(`presence:${id}`, Date.now() - minutes * 60_000);
+    await refresh(app, id, "test", 0);
+  };
+  await markActive(app, id, "test");
+  await quietFor(4);
+  expect(last()).toBe("online");
+  await quietFor(6);
+  expect(last()).toBe("away");
+  await markActive(app, id, "test");
+  expect(last()).toBe("online");
+  await quietFor(60);
+  await leave(app, id, "test");
+  const gone = app.publishedEvents.filter((e) => e.event.type === "presence" && e.event.userId === id).at(-1)!.event;
+  expect(gone.status).toBe("offline");
+  expect(Date.now() - Date.parse(gone.lastSeenAt as string)).toBeGreaterThan(59 * 60_000); // not the moment of leaving
 });
 
 test("set yourself as away: a connected person is reported away until switched back", async () => {
